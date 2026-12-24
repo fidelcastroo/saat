@@ -78,9 +78,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val snap = repository.loadSnapshot()
             val p = snap.pomodoro
-            val shouldStayBlocked = p.status == RunStatus.RINGING ||
+            val shouldStayBlocked = (p.status == RunStatus.RINGING && p.mode == PomodoroMode.FOCUS) ||
                 (p.status == RunStatus.RUNNING && p.mode == PomodoroMode.FOCUS) ||
-                (p.status == RunStatus.PAUSED && p.keepBlockingWhenPaused)
+                (p.status == RunStatus.PAUSED && p.mode == PomodoroMode.FOCUS && p.keepBlockingWhenPaused)
 
             if (reconcileFocus) {
                 FocusGuard.reconcileOnAppStart(appContext, shouldStayBlocked)
@@ -217,12 +217,15 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         val p = _uiState.value.snapshot.pomodoro
         if (p.mode == mode && p.status == RunStatus.IDLE) return
         AlarmScheduler.cancelPomodoro(appContext)
-        FocusGuard.disableFocusSilence(appContext)
+        if (p.focusBlockActive || SyncPrefs.getFocusBlockActive(appContext)) {
+            FocusGuard.disableFocusSilence(appContext)
+        }
+        val modeDuration = p.durationMillisFor(mode)
         val updated = p.copy(
             mode = mode,
             status = RunStatus.IDLE,
-            durationMillis = mode.durationMillis,
-            remainingMillis = mode.durationMillis,
+            durationMillis = modeDuration,
+            remainingMillis = modeDuration,
             targetEndElapsedMillis = 0L,
             targetEndWallMillis = 0L,
             keepBlockingWhenPaused = false,
@@ -235,6 +238,82 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) { repository.savePomodoro(updated) }
+    }
+
+    fun updatePomodoroModeDuration(mode: PomodoroMode, minutes: Int) {
+        val range = when (mode) {
+            PomodoroMode.FOCUS -> 1..180
+            PomodoroMode.SHORT_BREAK -> 1..60
+            PomodoroMode.LONG_BREAK -> 1..90
+        }
+        val safeMinutes = minutes.coerceIn(range)
+        val p = _uiState.value.snapshot.pomodoro
+        val withNewDefault = when (mode) {
+            PomodoroMode.FOCUS -> p.copy(focusMinutes = safeMinutes)
+            PomodoroMode.SHORT_BREAK -> p.copy(shortBreakMinutes = safeMinutes)
+            PomodoroMode.LONG_BREAK -> p.copy(longBreakMinutes = safeMinutes)
+        }
+
+        val newDurationMillis = safeMinutes * 60_000L
+        val updated: com.example.data.PomodoroState
+        var rescheduleEndWall: Long? = null
+
+        if (p.mode == mode) {
+            when (p.status) {
+                RunStatus.IDLE -> {
+                    updated = withNewDefault.copy(
+                        durationMillis = newDurationMillis,
+                        remainingMillis = newDurationMillis,
+                    )
+                }
+
+                RunStatus.PAUSED -> {
+                    // Critical rule: NEVER schedule AlarmManager.setAlarmClock() while PAUSED.
+                    // Only save the new remaining duration; schedule when user presses Devam.
+                    updated = withNewDefault.copy(
+                        durationMillis = newDurationMillis,
+                        remainingMillis = newDurationMillis,
+                        targetEndElapsedMillis = 0L,
+                        targetEndWallMillis = 0L,
+                    )
+                }
+
+                RunStatus.RUNNING -> {
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val nowWall = System.currentTimeMillis()
+                    val endElapsed = nowElapsed + newDurationMillis
+                    val endWall = nowWall + newDurationMillis
+                    rescheduleEndWall = endWall
+                    updated = withNewDefault.copy(
+                        durationMillis = newDurationMillis,
+                        remainingMillis = newDurationMillis,
+                        targetEndElapsedMillis = endElapsed,
+                        targetEndWallMillis = endWall,
+                        bootCount = currentBootCount(appContext),
+                    )
+                }
+
+                RunStatus.RINGING -> {
+                    updated = withNewDefault
+                }
+            }
+        } else {
+            updated = withNewDefault
+        }
+
+        _uiState.update { it.copy(snapshot = it.snapshot.copy(pomodoro = updated)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.savePomodoro(updated)
+            if (rescheduleEndWall != null) {
+                AlarmScheduler.schedulePomodoro(
+                    context = appContext,
+                    mode = updated.mode,
+                    triggerAtWallMillis = rescheduleEndWall,
+                    taskName = updated.taskName,
+                    soundUri = updated.soundUri,
+                )
+            }
+        }
     }
 
     fun updatePomodoroTask(taskName: String) {
@@ -285,10 +364,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startPomodoroInternal() {
         val p = _uiState.value.snapshot.pomodoro
+        val modeDuration = p.durationMillisFor(p.mode)
         val remaining = if (p.status == RunStatus.PAUSED && p.remainingMillis > 0L) {
             p.remainingMillis
         } else {
-            p.mode.durationMillis
+            modeDuration
         }
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
@@ -296,16 +376,17 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         val endWall = nowWall + remaining
         val boot = currentBootCount(appContext)
 
+        // Rule 6: DND & call blocking ONLY during Pomodoro FOCUS.
         val enableBlocking = p.mode == PomodoroMode.FOCUS
         if (enableBlocking) {
             FocusGuard.enableFocusSilence(appContext)
-        } else {
+        } else if (p.focusBlockActive || SyncPrefs.getFocusBlockActive(appContext)) {
             FocusGuard.disableFocusSilence(appContext)
         }
 
         val updated = p.copy(
             status = RunStatus.RUNNING,
-            durationMillis = p.mode.durationMillis,
+            durationMillis = modeDuration,
             remainingMillis = remaining,
             targetEndElapsedMillis = endElapsed,
             targetEndWallMillis = endWall,
@@ -338,7 +419,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             currentBootCount = currentBootCount(appContext),
         )
         AlarmScheduler.cancelPomodoro(appContext)
-        if (!keepBlocking) {
+        if (!keepBlocking && (p.focusBlockActive || SyncPrefs.getFocusBlockActive(appContext))) {
             FocusGuard.disableFocusSilence(appContext)
         }
         val updated = p.copy(
@@ -365,11 +446,14 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun resetPomodoro() {
         val p = _uiState.value.snapshot.pomodoro
         AlarmScheduler.cancelPomodoro(appContext)
-        FocusGuard.disableFocusSilence(appContext)
+        if (p.focusBlockActive || SyncPrefs.getFocusBlockActive(appContext)) {
+            FocusGuard.disableFocusSilence(appContext)
+        }
+        val modeDuration = p.durationMillisFor(p.mode)
         val updated = p.copy(
             status = RunStatus.IDLE,
-            durationMillis = p.mode.durationMillis,
-            remainingMillis = p.mode.durationMillis,
+            durationMillis = modeDuration,
+            remainingMillis = modeDuration,
             targetEndElapsedMillis = 0L,
             targetEndWallMillis = 0L,
             keepBlockingWhenPaused = false,
@@ -387,7 +471,9 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun skipPomodoro() {
         val p = _uiState.value.snapshot.pomodoro
         AlarmScheduler.cancelPomodoro(appContext)
-        FocusGuard.disableFocusSilence(appContext)
+        if (p.focusBlockActive || SyncPrefs.getFocusBlockActive(appContext)) {
+            FocusGuard.disableFocusSilence(appContext)
+        }
         val (nextMode, nextSessionIndex) = when (p.mode) {
             PomodoroMode.FOCUS -> {
                 if (p.sessionIndex >= 4) PomodoroMode.LONG_BREAK to 4
@@ -396,13 +482,14 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             PomodoroMode.SHORT_BREAK -> PomodoroMode.FOCUS to (p.sessionIndex + 1).coerceIn(1, 4)
             PomodoroMode.LONG_BREAK -> PomodoroMode.FOCUS to 1
         }
+        val nextDuration = p.durationMillisFor(nextMode)
         // Skipped focus sessions do NOT add to today's focus stats.
         val updated = p.copy(
             mode = nextMode,
             status = RunStatus.IDLE,
             sessionIndex = nextSessionIndex,
-            durationMillis = nextMode.durationMillis,
-            remainingMillis = nextMode.durationMillis,
+            durationMillis = nextDuration,
+            remainingMillis = nextDuration,
             targetEndElapsedMillis = 0L,
             targetEndWallMillis = 0L,
             keepBlockingWhenPaused = false,

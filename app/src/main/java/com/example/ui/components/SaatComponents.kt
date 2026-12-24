@@ -2,9 +2,10 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,12 +34,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,49 +83,62 @@ fun SaatHeader(
     }
 }
 
+/**
+ * Matches the user's attached bottom navigation bar screenshot 100%:
+ * - Dark floating rounded pill container (#17181D + #2A2B31 hairline border)
+ * - 5 custom lightweight ImageVector line icons above single-line Turkish labels
+ * - Wide champagne-gold squircle (#D9B77A) active highlight covering both icon & text
+ * - Safe on 320-360dp narrow screens (no wrapping/clipping)
+ */
 @Composable
 fun SaatFloatingBottomBar(
     selectedTab: SaatTab,
     onSelectTab: (SaatTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val items = listOf(
-        SaatTab.CLOCK to stringResource(R.string.tab_clock),
-        SaatTab.ALARM to stringResource(R.string.tab_alarm),
-        SaatTab.POMODORO to stringResource(R.string.tab_pomodoro),
-        SaatTab.TIMER to stringResource(R.string.tab_timer),
-        SaatTab.STOPWATCH to stringResource(R.string.tab_stopwatch),
-    )
+    val items = remember {
+        listOf(
+            Triple(SaatTab.CLOCK, R.string.tab_clock, SaatIcons.Clock),
+            Triple(SaatTab.ALARM, R.string.tab_alarm, SaatIcons.Alarm),
+            Triple(SaatTab.POMODORO, R.string.tab_pomodoro, SaatIcons.Pomodoro),
+            Triple(SaatTab.TIMER, R.string.tab_timer, SaatIcons.Timer),
+            Triple(SaatTab.STOPWATCH, R.string.tab_stopwatch, SaatIcons.Stopwatch),
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(36.dp),
+            shape = RoundedCornerShape(38.dp),
             color = SaatSurface,
             border = BorderStroke(1.dp, SaatBorder),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp),
+                .height(74.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(4.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items.forEach { (tab, label) ->
+                items.forEach { (tab, labelRes, icon) ->
                     val isSelected = tab == selectedTab
+                    val label = stringResource(labelRes)
                     val weight = when (tab) {
-                        SaatTab.CLOCK, SaatTab.ALARM -> 0.88f
-                        SaatTab.POMODORO -> 1.05f
-                        SaatTab.TIMER -> 1.12f
-                        SaatTab.STOPWATCH -> 1.10f
+                        SaatTab.CLOCK -> 0.85f
+                        SaatTab.ALARM -> 0.88f
+                        SaatTab.POMODORO -> 1.04f
+                        SaatTab.TIMER -> 1.15f
+                        SaatTab.STOPWATCH -> 1.12f
                     }
+                    val contentColor = if (isSelected) SaatOnGold else SaatMuted
+
                     Box(
                         modifier = Modifier
                             .weight(weight)
@@ -132,20 +150,74 @@ fun SaatFloatingBottomBar(
                                 indication = ripple(color = if (isSelected) SaatOnGold else SaatGold),
                                 onClick = { onSelectTab(tab) },
                             )
+                            .padding(horizontal = 2.dp)
                             .testTag("nav_tab_${tab.name.lowercase()}"),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = label,
-                            color = if (isSelected) SaatOnGold else SaatMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = label,
+                                tint = contentColor,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = label,
+                                color = contentColor,
+                                fontSize = 10.5.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun AggressiveModeBanner(
+    onOpenClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpenClick)
+            .testTag("aggressive_mode_banner"),
+        shape = RoundedCornerShape(16.dp),
+        color = SaatSurface,
+        border = BorderStroke(1.dp, SaatGold.copy(alpha = 0.55f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.aggressive_banner_text),
+                color = SaatCream,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.weight(1f).padding(end = 10.dp),
+            )
+            Text(
+                text = stringResource(R.string.aggressive_banner_action),
+                color = SaatGold,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -165,12 +237,14 @@ fun SaatCard(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SaatPillChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     testTag: String? = null,
 ) {
     val borderColor = if (selected) SaatGold else SaatBorder
@@ -180,22 +254,26 @@ fun SaatPillChip(
         modifier = modifier
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
         shape = RoundedCornerShape(24.dp),
         color = SaatSurface,
         border = BorderStroke(1.dp, borderColor),
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp),
+            modifier = Modifier.padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = label,
                 color = textColor,
-                fontSize = 13.5.sp,
+                fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -288,46 +366,61 @@ fun SaatToggleSwitch(
     }
 }
 
+/**
+ * Draw-phase only progress ring (zero allocations in onDraw).
+ * Requests FrameRateCategory.High only while actively animating.
+ */
 @Composable
 fun SaatProgressRing(
-    progress: Float,
+    progressProvider: () -> Float,
     size: Dp,
     modifier: Modifier = Modifier,
     strokeWidth: Dp = 8.dp,
+    animating: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val clamped = progress.coerceIn(0f, 1f)
+    val frameRateMod = if (animating) Modifier.preferredFrameRate(FrameRateCategory.High) else Modifier
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = strokeWidth.toPx()
-            val inset = strokePx / 2f
-            val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
-            val topLeft = Offset(inset, inset)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(frameRateMod)
+                .drawWithCache {
+                    val strokePx = strokeWidth.toPx()
+                    val inset = strokePx / 2f
+                    val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+                    val topLeft = Offset(inset, inset)
+                    val trackStroke = Stroke(width = strokePx)
+                    val arcStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
 
-            drawArc(
-                color = SaatBorder,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx),
-            )
-            if (clamped > 0.001f) {
-                drawArc(
-                    color = SaatGold,
-                    startAngle = -90f,
-                    sweepAngle = 360f * clamped,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                )
-            }
-        }
+                    onDrawBehind {
+                        drawArc(
+                            color = SaatBorder,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = trackStroke,
+                        )
+                        val sweep = progressProvider().coerceIn(0f, 1f) * 360f
+                        if (sweep > 0.2f) {
+                            drawArc(
+                                color = SaatGold,
+                                startAngle = -90f,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = arcStroke,
+                            )
+                        }
+                    }
+                },
+        )
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,

@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,18 +19,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -45,6 +50,7 @@ import com.example.data.WorldCity
 import com.example.system.formatClockDiff
 import com.example.system.formatTimeHHmm
 import com.example.system.localCityLabel
+import com.example.ui.components.AggressiveModeBanner
 import com.example.ui.components.SaatCard
 import com.example.ui.components.SaatHeader
 import com.example.ui.components.WorldCityPickerSheet
@@ -53,7 +59,7 @@ import com.example.ui.theme.SaatCream
 import com.example.ui.theme.SaatGold
 import com.example.ui.theme.SaatMuted
 import com.example.ui.theme.SaatSurface
-import kotlinx.coroutines.delay
+import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.math.cos
@@ -63,21 +69,34 @@ import kotlin.math.sin
 fun ClockScreen(
     worldCities: List<WorldCity>,
     onReplaceCity: (index: Int, city: WorldCity) -> Unit,
+    showBatteryBanner: Boolean = false,
+    onRequestBatteryExemption: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var now by remember { mutableStateOf(ZonedDateTime.now()) }
+    val nowWallMillis = remember { mutableLongStateOf(System.currentTimeMillis()) }
     var editingSlotIndex by remember { mutableStateOf<Int?>(null) }
 
-    // Update analog dial smoothly ONLY while lifecycle is STARTED.
+    // Drive smooth 120 Hz analog sweep ONLY while lifecycle is STARTED.
+    // Because nowWallMillis is read inside onDrawBehind, only the draw phase reruns per frame.
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                now = ZonedDateTime.now()
-                delay(50L)
+                withFrameNanos {
+                    nowWallMillis.longValue = System.currentTimeMillis()
+                }
             }
         }
+    }
+
+    // Recompose text labels & world clock cards ONLY once per minute.
+    val currentMinuteEpoch by remember {
+        derivedStateOf { nowWallMillis.longValue / 60_000L }
+    }
+    val zoneId = remember(currentMinuteEpoch) { ZoneId.systemDefault() }
+    val displayTime = remember(currentMinuteEpoch, zoneId) {
+        ZonedDateTime.ofInstant(Instant.ofEpochMilli(currentMinuteEpoch * 60_000L), zoneId)
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -88,25 +107,31 @@ fun ClockScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp)
-                .padding(top = 18.dp, bottom = 104.dp),
+                .padding(top = 18.dp, bottom = 114.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             SaatHeader(
-                eyebrow = localCityLabel(now.zone),
+                eyebrow = localCityLabel(zoneId),
                 title = stringResource(R.string.clock_title),
             )
 
-            Spacer(modifier = Modifier.height(22.dp))
+            if (showBatteryBanner) {
+                Spacer(modifier = Modifier.height(14.dp))
+                AggressiveModeBanner(onOpenClick = onRequestBatteryExemption)
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
 
             MinimalAnalogClock(
-                time = now,
+                nowWallMillisProvider = { nowWallMillis.longValue },
+                zoneId = zoneId,
                 size = dialSize,
             )
 
             Spacer(modifier = Modifier.height(24.dp))
 
             Text(
-                text = formatTimeHHmm(now),
+                text = formatTimeHHmm(displayTime),
                 style = MaterialTheme.typography.displayLarge.copy(fontSize = 68.sp),
                 color = SaatCream,
             )
@@ -115,8 +140,8 @@ fun ClockScreen(
 
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 worldCities.forEachIndexed { index, city ->
-                    val zoned = now.withZoneSameInstant(
-                        runCatching { ZoneId.of(city.zoneId) }.getOrDefault(now.zone)
+                    val zoned = displayTime.withZoneSameInstant(
+                        runCatching { ZoneId.of(city.zoneId) }.getOrDefault(zoneId),
                     )
                     SaatCard(
                         modifier = Modifier
@@ -140,7 +165,7 @@ fun ClockScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = formatClockDiff(context, city.zoneId, now),
+                                    text = formatClockDiff(context, city.zoneId, displayTime),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = SaatMuted,
                                 )
@@ -168,109 +193,121 @@ fun ClockScreen(
 
 @Composable
 private fun MinimalAnalogClock(
-    time: ZonedDateTime,
+    nowWallMillisProvider: () -> Long,
+    zoneId: ZoneId,
     size: Dp,
 ) {
     Box(
-        modifier = Modifier.size(size),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val radius = this.size.minDimension / 2f
-            val center = Offset(this.size.width / 2f, this.size.height / 2f)
+        modifier = Modifier
+            .size(size)
+            .preferredFrameRate(FrameRateCategory.High)
+            .drawWithCache {
+                val radius = this.size.minDimension / 2f
+                val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                val borderStroke = Stroke(width = 1.2.dp.toPx())
+                val faceRadius = radius - 1.dp.toPx()
+                val faceColor = SaatSurface.copy(alpha = 0.45f)
+                val minorTickColor = SaatMuted.copy(alpha = 0.65f)
+                val majorTickStrokePx = 1.6.dp.toPx()
+                val minorTickStrokePx = 1.2.dp.toPx()
+                val hourStrokePx = 6.2.dp.toPx()
+                val minStrokePx = 4.2.dp.toPx()
+                val secStrokePx = 1.8.dp.toPx()
+                val capRadiusPx = 5.dp.toPx()
+                val hourLen = radius * 0.46f
+                val minLen = radius * 0.66f
+                val secLen = radius * 0.74f
+                val tailLen = radius * 0.14f
 
-            // Subtle dark face + thin outer hairline border
-            drawCircle(
-                color = SaatSurface.copy(alpha = 0.45f),
-                radius = radius - 1.dp.toPx(),
-                center = center,
-            )
-            drawCircle(
-                color = SaatBorder,
-                radius = radius - 1.dp.toPx(),
-                center = center,
-                style = Stroke(width = 1.2.dp.toPx()),
-            )
+                // Pre-compute all 60 radial tick endpoints once per size change.
+                val tickOuter = radius - 8.dp.toPx()
+                val majorLen = 14.dp.toPx()
+                val minorLen = 6.dp.toPx()
+                val tickStartX = FloatArray(60)
+                val tickStartY = FloatArray(60)
+                val tickEndX = FloatArray(60)
+                val tickEndY = FloatArray(60)
+                for (i in 0 until 60) {
+                    val angleRad = Math.toRadians((i * 6 - 90).toDouble())
+                    val c = cos(angleRad).toFloat()
+                    val s = sin(angleRad).toFloat()
+                    val tickInner = tickOuter - if (i % 5 == 0) majorLen else minorLen
+                    tickStartX[i] = center.x + c * tickInner
+                    tickStartY[i] = center.y + s * tickInner
+                    tickEndX[i] = center.x + c * tickOuter
+                    tickEndY[i] = center.y + s * tickOuter
+                }
 
-            // 60 radial tick marks (every 5th tick longer)
-            val tickOuter = radius - 8.dp.toPx()
-            for (i in 0 until 60) {
-                val angleRad = Math.toRadians((i * 6 - 90).toDouble())
-                val isMajor = i % 5 == 0
-                val tickLength = if (isMajor) 14.dp.toPx() else 6.dp.toPx()
-                val tickInner = tickOuter - tickLength
-                val start = Offset(
-                    center.x + (cos(angleRad) * tickInner).toFloat(),
-                    center.y + (sin(angleRad) * tickInner).toFloat(),
-                )
-                val end = Offset(
-                    center.x + (cos(angleRad) * tickOuter).toFloat(),
-                    center.y + (sin(angleRad) * tickOuter).toFloat(),
-                )
-                drawLine(
-                    color = if (isMajor) SaatMuted else SaatMuted.copy(alpha = 0.65f),
-                    start = start,
-                    end = end,
-                    strokeWidth = if (isMajor) 1.6.dp.toPx() else 1.2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
+                // Cache zone offset per minute inside draw cache (zero Instant/ZonedDateTime alloc per frame).
+                var cachedEpochMinute = Long.MIN_VALUE
+                var cachedOffsetMillis = 0L
 
-            // Smooth interpolated hands
-            val secWithFrac = time.second + time.nano / 1_000_000_000.0
-            val minWithFrac = time.minute + secWithFrac / 60.0
-            val hourWithFrac = (time.hour % 12) + minWithFrac / 60.0
+                onDrawBehind {
+                    drawCircle(color = faceColor, radius = faceRadius, center = center)
+                    drawCircle(color = SaatBorder, radius = faceRadius, center = center, style = borderStroke)
 
-            val hourAngle = Math.toRadians(hourWithFrac * 30.0 - 90.0)
-            val minuteAngle = Math.toRadians(minWithFrac * 6.0 - 90.0)
-            val secondAngle = Math.toRadians(secWithFrac * 6.0 - 90.0)
+                    for (i in 0 until 60) {
+                        val isMajor = i % 5 == 0
+                        drawLine(
+                            color = if (isMajor) SaatMuted else minorTickColor,
+                            start = Offset(tickStartX[i], tickStartY[i]),
+                            end = Offset(tickEndX[i], tickEndY[i]),
+                            strokeWidth = if (isMajor) majorTickStrokePx else minorTickStrokePx,
+                            cap = StrokeCap.Round,
+                        )
+                    }
 
-            // Hour hand (thick cream)
-            drawLine(
-                color = SaatCream,
-                start = center,
-                end = Offset(
-                    center.x + (cos(hourAngle) * radius * 0.46f).toFloat(),
-                    center.y + (sin(hourAngle) * radius * 0.46f).toFloat(),
-                ),
-                strokeWidth = 6.2.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
+                    val wallMillis = nowWallMillisProvider()
+                    val epochMin = wallMillis / 60_000L
+                    if (epochMin != cachedEpochMinute) {
+                        cachedEpochMinute = epochMin
+                        cachedOffsetMillis = zoneId.rules.getOffset(Instant.ofEpochMilli(wallMillis)).totalSeconds * 1000L
+                    }
 
-            // Minute hand (medium-thick cream)
-            drawLine(
-                color = SaatCream,
-                start = center,
-                end = Offset(
-                    center.x + (cos(minuteAngle) * radius * 0.66f).toFloat(),
-                    center.y + (sin(minuteAngle) * radius * 0.66f).toFloat(),
-                ),
-                strokeWidth = 4.2.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
+                    val localMillis = wallMillis + cachedOffsetMillis
+                    val millisIn12Hours = ((localMillis % 43_200_000L) + 43_200_000L) % 43_200_000L
+                    val secWithFrac = (millisIn12Hours % 60_000L) / 1000.0
+                    val minWithFrac = (millisIn12Hours % 3_600_000L) / 60_000.0
+                    val hourWithFrac = millisIn12Hours / 3_600_000.0
 
-            // Second hand (thin champagne gold with small tail)
-            val tailLen = radius * 0.14f
-            drawLine(
-                color = SaatGold,
-                start = Offset(
-                    center.x - (cos(secondAngle) * tailLen).toFloat(),
-                    center.y - (sin(secondAngle) * tailLen).toFloat(),
-                ),
-                end = Offset(
-                    center.x + (cos(secondAngle) * radius * 0.74f).toFloat(),
-                    center.y + (sin(secondAngle) * radius * 0.74f).toFloat(),
-                ),
-                strokeWidth = 1.8.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
+                    val hourAngle = Math.toRadians(hourWithFrac * 30.0 - 90.0)
+                    val minuteAngle = Math.toRadians(minWithFrac * 6.0 - 90.0)
+                    val secondAngle = Math.toRadians(secWithFrac * 6.0 - 90.0)
 
-            // Center gold cap dot
-            drawCircle(
-                color = SaatGold,
-                radius = 5.dp.toPx(),
-                center = center,
-            )
-        }
-    }
+                    drawLine(
+                        color = SaatCream,
+                        start = center,
+                        end = Offset(
+                            center.x + cos(hourAngle).toFloat() * hourLen,
+                            center.y + sin(hourAngle).toFloat() * hourLen,
+                        ),
+                        strokeWidth = hourStrokePx,
+                        cap = StrokeCap.Round,
+                    )
+
+                    drawLine(
+                        color = SaatCream,
+                        start = center,
+                        end = Offset(
+                            center.x + cos(minuteAngle).toFloat() * minLen,
+                            center.y + sin(minuteAngle).toFloat() * minLen,
+                        ),
+                        strokeWidth = minStrokePx,
+                        cap = StrokeCap.Round,
+                    )
+
+                    val secCos = cos(secondAngle).toFloat()
+                    val secSin = sin(secondAngle).toFloat()
+                    drawLine(
+                        color = SaatGold,
+                        start = Offset(center.x - secCos * tailLen, center.y - secSin * tailLen),
+                        end = Offset(center.x + secCos * secLen, center.y + secSin * secLen),
+                        strokeWidth = secStrokePx,
+                        cap = StrokeCap.Round,
+                    )
+
+                    drawCircle(color = SaatGold, radius = capRadiusPx, center = center)
+                }
+            },
+    )
 }

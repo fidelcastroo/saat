@@ -40,6 +40,7 @@ import com.example.system.formatAlarmTime
 import com.example.system.formatNextAlarmBanner
 import com.example.system.formatRepeatDays
 import com.example.system.resolveDefaultAlarmSound
+import com.example.ui.components.AggressiveModeBanner
 import com.example.ui.components.AlarmEditorSheet
 import com.example.ui.components.SaatCard
 import com.example.ui.components.SaatConfirmDialog
@@ -60,6 +61,8 @@ fun AlarmScreen(
     onSaveAlarm: (existingId: String?, hour: Int, minute: Int, label: String, daysOfWeek: Set<Int>, sound: SoundOption) -> Unit,
     onToggleAlarm: (alarmId: String, enabled: Boolean) -> Unit,
     onDeleteAlarm: (alarmId: String) -> Unit,
+    showBatteryBanner: Boolean = false,
+    onRequestBatteryExemption: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -78,14 +81,19 @@ fun AlarmScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 22.dp)
-            .padding(top = 18.dp, bottom = 104.dp),
+            .padding(top = 18.dp, bottom = 114.dp),
     ) {
         SaatHeader(
             eyebrow = nextBanner,
             title = stringResource(R.string.alarm_title),
         )
 
-        Spacer(modifier = Modifier.height(26.dp))
+        if (showBatteryBanner) {
+            Spacer(modifier = Modifier.height(14.dp))
+            AggressiveModeBanner(onOpenClick = onRequestBatteryExemption)
+        }
+
+        Spacer(modifier = Modifier.height(22.dp))
 
         if (alarms.isEmpty()) {
             Box(

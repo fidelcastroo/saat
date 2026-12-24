@@ -51,6 +51,9 @@ data class PomodoroState(
     val mode: PomodoroMode = PomodoroMode.FOCUS,
     val status: RunStatus = RunStatus.IDLE,
     val sessionIndex: Int = 1,
+    val focusMinutes: Int = 25,
+    val shortBreakMinutes: Int = 5,
+    val longBreakMinutes: Int = 15,
     val durationMillis: Long = PomodoroMode.FOCUS.durationMillis,
     val remainingMillis: Long = PomodoroMode.FOCUS.durationMillis,
     val targetEndElapsedMillis: Long = 0L,
@@ -64,7 +67,15 @@ data class PomodoroState(
     val soundTitle: String = "",
     val keepBlockingWhenPaused: Boolean = false,
     val focusBlockActive: Boolean = false,
-)
+) {
+    fun minutesFor(targetMode: PomodoroMode): Int = when (targetMode) {
+        PomodoroMode.FOCUS -> focusMinutes.coerceIn(1, 180)
+        PomodoroMode.SHORT_BREAK -> shortBreakMinutes.coerceIn(1, 60)
+        PomodoroMode.LONG_BREAK -> longBreakMinutes.coerceIn(1, 90)
+    }
+
+    fun durationMillisFor(targetMode: PomodoroMode): Long = minutesFor(targetMode) * 60_000L
+}
 
 data class TimerState(
     val selectedDurationMillis: Long = 10 * 60_000L,

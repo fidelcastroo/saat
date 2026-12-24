@@ -1,21 +1,30 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Saat v1.1 R8 / ProGuard kuralları (gerçek kaynak paketi: com.example)
+# Not: applicationId = "com.aistudio.saat.qvkxmp" (değiştirilmez),
+# kaynak kodu ve manifest sınıfları com.example.* paketindedir.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Stack trace ve R8 mapping.txt satır bilgisi koruması
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Manifest bileşenleri (Direct Boot, Alarm, ForegroundService, CallScreeningService)
+-keep class com.example.MainActivity { *; }
+-keep class com.example.FullScreenAlarmActivity { *; }
+-keep class com.example.service.AlarmForegroundService { *; }
+-keep class com.example.service.SaatCallScreeningService { *; }
+-keep class com.example.receiver.AlarmReceiver { *; }
+-keep class com.example.receiver.BootReceiver { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Veri modelleri ve enum adları (v1.0 -> v1.1 DataStore JSON geriye dönük uyumluluk)
+-keep class com.example.data.** { *; }
+-keepclassmembers enum com.example.data.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    **[] $VALUES;
+}
+
+# org.json ve DataStore güvenli tutma
+-keep class org.json.** { *; }
+-keep class androidx.datastore.** { *; }
+
+# Kotlin coroutines ve AndroidX Lifecycle güvenli kurallar
+-dontwarn kotlinx.coroutines.**
+-dontwarn org.jetbrains.annotations.**

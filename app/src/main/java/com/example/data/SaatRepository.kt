@@ -26,22 +26,45 @@ class SaatRepository(private val context: Context) {
         val STOPWATCH = stringPreferencesKey("stopwatch_json")
     }
 
+    /**
+     * Direct-Boot safe loader: when locked, reads solely from Device-Protected SyncPrefs
+     * and never touches CE DataStore. When unlocked, reconciles pending DE changes first.
+     */
     suspend fun loadSnapshot(): AppSnapshot {
-        val prefs = appContext.saatDataStore.data.first()
         val defaultAlarmSound = resolveDefaultAlarmSound(appContext)
         val defaultTimerSound = resolveDefaultTimerSound(appContext)
-
-        val worldCities = prefs[Keys.WORLD_CITIES]?.let(::decodeWorldCities) ?: defaultWorldCities()
-        val alarms = prefs[Keys.ALARMS]?.let(::decodeAlarms) ?: emptyList()
-        val rawPomodoro = prefs[Keys.POMODORO]?.let { decodePomodoro(it, defaultAlarmSound.uri, defaultAlarmSound.title) }
-            ?: PomodoroState(
-                todayDateKey = currentDateKey(),
-                soundUri = defaultAlarmSound.uri,
-                soundTitle = defaultAlarmSound.title,
-                focusBlockActive = SyncPrefs.getFocusBlockActive(appContext),
-            )
         val today = currentDateKey()
-        val pomodoro = if (rawPomodoro.todayDateKey != today) {
+
+        if (!SyncPrefs.isUserUnlocked(appContext)) {
+            val alarms = SyncPrefs.getMirroredAlarms(appContext)
+            val p = SyncPrefs.getMirroredPomodoro(appContext) ?: PomodoroState(todayDateKey = today)
+            val t = SyncPrefs.getMirroredTimer(appContext) ?: TimerState()
+            return AppSnapshot(
+                worldCities = defaultWorldCities(),
+                alarms = alarms,
+                pomodoro = p.copy(focusBlockActive = SyncPrefs.getFocusBlockActive(appContext)),
+                timer = t,
+                stopwatch = StopwatchState(),
+                activeRings = SyncPrefs.getActiveRings(appContext),
+            )
+        }
+
+        // Flush any mutations that happened while device was locked before reading CE DataStore.
+        flushPendingDeChangesIfAny()
+
+        val prefs = appContext.saatDataStore.data.first()
+        val worldCities = prefs[Keys.WORLD_CITIES]?.let(::decodeWorldCities) ?: defaultWorldCities()
+        val alarms = prefs[Keys.ALARMS]?.let(SyncPrefs::decodeAlarmsJson) ?: emptyList()
+
+        val rawPomodoro = prefs[Keys.POMODORO]?.let {
+            SyncPrefs.decodePomodoroJson(it, defaultAlarmSound.uri, defaultAlarmSound.title)
+        } ?: PomodoroState(
+            todayDateKey = today,
+            soundUri = defaultAlarmSound.uri,
+            soundTitle = defaultAlarmSound.title,
+            focusBlockActive = SyncPrefs.getFocusBlockActive(appContext),
+        )
+        val pomodoro = if (rawPomodoro.todayDateKey.isNotEmpty() && rawPomodoro.todayDateKey != today) {
             rawPomodoro.copy(
                 todayDateKey = today,
                 todaySessions = 0,
@@ -49,17 +72,25 @@ class SaatRepository(private val context: Context) {
                 focusBlockActive = SyncPrefs.getFocusBlockActive(appContext),
             )
         } else {
-            rawPomodoro.copy(focusBlockActive = SyncPrefs.getFocusBlockActive(appContext))
+            rawPomodoro.copy(
+                todayDateKey = rawPomodoro.todayDateKey.ifEmpty { today },
+                focusBlockActive = SyncPrefs.getFocusBlockActive(appContext),
+            )
         }
 
-        val timer = prefs[Keys.TIMER]?.let { decodeTimer(it, defaultTimerSound.uri, defaultTimerSound.title) }
-            ?: TimerState(
-                soundUri = defaultTimerSound.uri,
-                soundTitle = defaultTimerSound.title,
-            )
+        val timer = prefs[Keys.TIMER]?.let {
+            SyncPrefs.decodeTimerJson(it, defaultTimerSound.uri, defaultTimerSound.title)
+        } ?: TimerState(
+            soundUri = defaultTimerSound.uri,
+            soundTitle = defaultTimerSound.title,
+        )
 
         val stopwatch = prefs[Keys.STOPWATCH]?.let(::decodeStopwatch) ?: StopwatchState()
-        val activeRings = SyncPrefs.getActiveRings(appContext)
+
+        // Keep DE mirrors warm for next locked boot.
+        SyncPrefs.mirrorAlarms(appContext, alarms)
+        SyncPrefs.mirrorPomodoro(appContext, pomodoro)
+        SyncPrefs.mirrorTimer(appContext, timer)
 
         return AppSnapshot(
             worldCities = worldCities,
@@ -67,11 +98,30 @@ class SaatRepository(private val context: Context) {
             pomodoro = pomodoro,
             timer = timer,
             stopwatch = stopwatch,
-            activeRings = activeRings,
+            activeRings = SyncPrefs.getActiveRings(appContext),
         )
     }
 
+    suspend fun flushPendingDeChangesIfAny() {
+        if (!SyncPrefs.isUserUnlocked(appContext) || !SyncPrefs.isPendingDeSync(appContext)) return
+        val mirroredAlarms = SyncPrefs.getMirroredAlarms(appContext)
+        val mirroredPomodoro = SyncPrefs.getMirroredPomodoro(appContext)
+        val mirroredTimer = SyncPrefs.getMirroredTimer(appContext)
+
+        appContext.saatDataStore.edit { prefs ->
+            prefs[Keys.ALARMS] = SyncPrefs.encodeAlarmsJson(mirroredAlarms)
+            if (mirroredPomodoro != null) {
+                prefs[Keys.POMODORO] = SyncPrefs.encodePomodoroJson(mirroredPomodoro)
+            }
+            if (mirroredTimer != null) {
+                prefs[Keys.TIMER] = SyncPrefs.encodeTimerJson(mirroredTimer)
+            }
+        }
+        SyncPrefs.setPendingDeSync(appContext, false)
+    }
+
     suspend fun saveWorldCities(cities: List<WorldCity>) {
+        if (!SyncPrefs.isUserUnlocked(appContext)) return
         val arr = JSONArray()
         cities.forEach {
             arr.put(
@@ -86,64 +136,37 @@ class SaatRepository(private val context: Context) {
     }
 
     suspend fun saveAlarms(alarms: List<AlarmItem>) {
-        val arr = JSONArray()
-        alarms.forEach { alarm ->
-            val daysArr = JSONArray()
-            alarm.daysOfWeek.sorted().forEach { daysArr.put(it) }
-            arr.put(
-                JSONObject().apply {
-                    put("id", alarm.id)
-                    put("requestCode", alarm.requestCode)
-                    put("hour", alarm.hour)
-                    put("minute", alarm.minute)
-                    put("label", alarm.label)
-                    put("daysOfWeek", daysArr)
-                    put("enabled", alarm.enabled)
-                    put("soundUri", alarm.soundUri)
-                    put("soundTitle", alarm.soundTitle)
-                }
-            )
+        SyncPrefs.mirrorAlarms(appContext, alarms)
+        if (!SyncPrefs.isUserUnlocked(appContext)) {
+            SyncPrefs.setPendingDeSync(appContext, true)
+            return
         }
-        appContext.saatDataStore.edit { it[Keys.ALARMS] = arr.toString() }
+        val encoded = SyncPrefs.encodeAlarmsJson(alarms)
+        appContext.saatDataStore.edit { it[Keys.ALARMS] = encoded }
     }
 
     suspend fun savePomodoro(state: PomodoroState) {
-        val obj = JSONObject().apply {
-            put("mode", state.mode.name)
-            put("status", state.status.name)
-            put("sessionIndex", state.sessionIndex)
-            put("durationMillis", state.durationMillis)
-            put("remainingMillis", state.remainingMillis)
-            put("targetEndElapsedMillis", state.targetEndElapsedMillis)
-            put("targetEndWallMillis", state.targetEndWallMillis)
-            put("bootCount", state.bootCount)
-            put("taskName", state.taskName)
-            put("todayDateKey", state.todayDateKey)
-            put("todaySessions", state.todaySessions)
-            put("todayFocusMinutes", state.todayFocusMinutes)
-            put("soundUri", state.soundUri)
-            put("soundTitle", state.soundTitle)
-            put("keepBlockingWhenPaused", state.keepBlockingWhenPaused)
-            put("focusBlockActive", state.focusBlockActive)
+        SyncPrefs.mirrorPomodoro(appContext, state)
+        if (!SyncPrefs.isUserUnlocked(appContext)) {
+            SyncPrefs.setPendingDeSync(appContext, true)
+            return
         }
-        appContext.saatDataStore.edit { it[Keys.POMODORO] = obj.toString() }
+        val encoded = SyncPrefs.encodePomodoroJson(state)
+        appContext.saatDataStore.edit { it[Keys.POMODORO] = encoded }
     }
 
     suspend fun saveTimer(state: TimerState) {
-        val obj = JSONObject().apply {
-            put("selectedDurationMillis", state.selectedDurationMillis)
-            put("status", state.status.name)
-            put("remainingMillis", state.remainingMillis)
-            put("targetEndElapsedMillis", state.targetEndElapsedMillis)
-            put("targetEndWallMillis", state.targetEndWallMillis)
-            put("bootCount", state.bootCount)
-            put("soundUri", state.soundUri)
-            put("soundTitle", state.soundTitle)
+        SyncPrefs.mirrorTimer(appContext, state)
+        if (!SyncPrefs.isUserUnlocked(appContext)) {
+            SyncPrefs.setPendingDeSync(appContext, true)
+            return
         }
-        appContext.saatDataStore.edit { it[Keys.TIMER] = obj.toString() }
+        val encoded = SyncPrefs.encodeTimerJson(state)
+        appContext.saatDataStore.edit { it[Keys.TIMER] = encoded }
     }
 
     suspend fun saveStopwatch(state: StopwatchState) {
+        if (!SyncPrefs.isUserUnlocked(appContext)) return
         val lapsArr = JSONArray()
         state.laps.forEach { lap ->
             lapsArr.put(
@@ -181,87 +204,6 @@ class SaatRepository(private val context: Context) {
         }
         if (items.size == 3) items else defaultWorldCities()
     }.getOrDefault(defaultWorldCities())
-
-    private fun decodeAlarms(raw: String): List<AlarmItem> = runCatching {
-        val arr = JSONArray(raw)
-        buildList {
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val daysArr = obj.optJSONArray("daysOfWeek") ?: JSONArray()
-                val days = buildSet {
-                    for (j in 0 until daysArr.length()) {
-                        add(daysArr.getInt(j))
-                    }
-                }
-                add(
-                    AlarmItem(
-                        id = obj.getString("id"),
-                        requestCode = obj.getInt("requestCode"),
-                        hour = obj.getInt("hour"),
-                        minute = obj.getInt("minute"),
-                        label = obj.optString("label", ""),
-                        daysOfWeek = days,
-                        enabled = obj.optBoolean("enabled", true),
-                        soundUri = obj.optString("soundUri", ""),
-                        soundTitle = obj.optString("soundTitle", ""),
-                    )
-                )
-            }
-        }
-    }.getOrDefault(emptyList())
-
-    private fun decodePomodoro(
-        raw: String,
-        defaultSoundUri: String,
-        defaultSoundTitle: String,
-    ): PomodoroState = runCatching {
-        val obj = JSONObject(raw)
-        val mode = runCatching { PomodoroMode.valueOf(obj.getString("mode")) }.getOrDefault(PomodoroMode.FOCUS)
-        val status = runCatching { RunStatus.valueOf(obj.getString("status")) }.getOrDefault(RunStatus.IDLE)
-        PomodoroState(
-            mode = mode,
-            status = status,
-            sessionIndex = obj.optInt("sessionIndex", 1).coerceIn(1, 4),
-            durationMillis = obj.optLong("durationMillis", mode.durationMillis),
-            remainingMillis = obj.optLong("remainingMillis", mode.durationMillis),
-            targetEndElapsedMillis = obj.optLong("targetEndElapsedMillis", 0L),
-            targetEndWallMillis = obj.optLong("targetEndWallMillis", 0L),
-            bootCount = obj.optInt("bootCount", 0),
-            taskName = obj.optString("taskName", ""),
-            todayDateKey = obj.optString("todayDateKey", currentDateKey()),
-            todaySessions = obj.optInt("todaySessions", 0),
-            todayFocusMinutes = obj.optInt("todayFocusMinutes", 0),
-            soundUri = obj.optString("soundUri", defaultSoundUri).ifBlank { defaultSoundUri },
-            soundTitle = obj.optString("soundTitle", defaultSoundTitle).ifBlank { defaultSoundTitle },
-            keepBlockingWhenPaused = obj.optBoolean("keepBlockingWhenPaused", false),
-            focusBlockActive = obj.optBoolean("focusBlockActive", false),
-        )
-    }.getOrDefault(
-        PomodoroState(
-            todayDateKey = currentDateKey(),
-            soundUri = defaultSoundUri,
-            soundTitle = defaultSoundTitle,
-        )
-    )
-
-    private fun decodeTimer(
-        raw: String,
-        defaultSoundUri: String,
-        defaultSoundTitle: String,
-    ): TimerState = runCatching {
-        val obj = JSONObject(raw)
-        val status = runCatching { RunStatus.valueOf(obj.getString("status")) }.getOrDefault(RunStatus.IDLE)
-        TimerState(
-            selectedDurationMillis = obj.optLong("selectedDurationMillis", 10 * 60_000L),
-            status = status,
-            remainingMillis = obj.optLong("remainingMillis", 10 * 60_000L),
-            targetEndElapsedMillis = obj.optLong("targetEndElapsedMillis", 0L),
-            targetEndWallMillis = obj.optLong("targetEndWallMillis", 0L),
-            bootCount = obj.optInt("bootCount", 0),
-            soundUri = obj.optString("soundUri", defaultSoundUri).ifBlank { defaultSoundUri },
-            soundTitle = obj.optString("soundTitle", defaultSoundTitle).ifBlank { defaultSoundTitle },
-        )
-    }.getOrDefault(TimerState(soundUri = defaultSoundUri, soundTitle = defaultSoundTitle))
 
     private fun decodeStopwatch(raw: String): StopwatchState = runCatching {
         val obj = JSONObject(raw)

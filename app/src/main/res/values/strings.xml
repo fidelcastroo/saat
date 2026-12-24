@@ -35,9 +35,26 @@
 
     <string name="pomodoro_eyebrow">ODAK MODU</string>
     <string name="pomodoro_title">Pomodoro</string>
-    <string name="pomodoro_mode_focus">Odak 25 dk</string>
-    <string name="pomodoro_mode_short">Kısa mola 5</string>
-    <string name="pomodoro_mode_long">Uzun mola 15</string>
+    <string name="pomodoro_mode_focus">Odak %1$d dk</string>
+    <string name="pomodoro_mode_short">Kısa mola %1$d</string>
+    <string name="pomodoro_mode_long">Uzun mola %1$d</string>
+    <string name="pomodoro_duration_title_focus">Odak süresi (dk)</string>
+    <string name="pomodoro_duration_title_short">Kısa mola süresi (dk)</string>
+    <string name="pomodoro_duration_title_long">Uzun mola süresi (dk)</string>
+    <string name="picker_keyboard_hint">Sayısal giriş</string>
+    <string name="picker_wheel_hint">Tekerlek</string>
+    <string name="picker_invalid_time">Geçerli bir saat girin (00:00 – 23:59)</string>
+    <string name="picker_invalid_minutes">%1$d–%2$d dakika arası girin</string>
+    <string name="picker_invalid_timer">En az 1 saniye girin</string>
+    <string name="picker_hour_short">Sa</string>
+    <string name="picker_min_short">Dk</string>
+    <string name="picker_sec_short">Sn</string>
+
+    <string name="aggressive_banner_text">Arka planda kesintisiz çalışması için pil kısıtlamasını kaldır</string>
+    <string name="aggressive_banner_action">Aç</string>
+    <string name="perms_battery">Agresif Mod (pil kısıtlamasını kaldır)</string>
+    <string name="perms_battery_hint">Samsung / One UI gibi cihazlarda Pil ayarından Kısıtlanmamış seçeneğini işaretleyin.</string>
+
     <string name="pomodoro_session_progress">%1$d / 4 oturum</string>
     <string name="pomodoro_reset">Sıfırla</string>
     <string name="pomodoro_start">Başlat</string>
@@ -94,7 +111,6 @@
     <string name="perms_contacts">Rehber izni (kayıtlı aramalar için)</string>
     <string name="perms_full_screen">Tam ekran uyarı izni</string>
     <string name="perms_exact_alarm">Kesin alarm izni</string>
-    <string name="perms_battery">Kısıtlamasız pil (önerilen)</string>
     <string name="perms_grant">İzin ver</string>
     <string name="perms_granted">Hazır</string>
     <string name="perms_close">Kapat</string>

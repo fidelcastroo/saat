@@ -34,9 +34,11 @@ class AlarmReceiver : BroadcastReceiver() {
         val ringId = intent.getStringExtra(AlarmScheduler.EXTRA_RING_ID) ?: "${kind.name}_${System.currentTimeMillis()}"
         val isSnooze = intent.getBooleanExtra(AlarmScheduler.EXTRA_IS_SNOOZE, false)
 
-        // Critical timing rule: allow alarms right before ringtone playback starts so
-        // INTERRUPTION_FILTER_NONE never silences our own high-volume alarm stream.
-        FocusGuard.allowAlarmsTemporarily(context)
+        // Rule 6: Only adjust DND if Pomodoro focus blocking is actually active right now.
+        // Alarm, Timer, Stopwatch, and Breaks NEVER enable or modify DND on their own.
+        if (FocusGuard.isFocusBlockActive(context)) {
+            FocusGuard.allowAlarmsTemporarily(context)
+        }
 
         val serviceIntent = Intent(context, AlarmForegroundService::class.java).apply {
             action = AlarmForegroundService.ACTION_TRIGGER
@@ -51,6 +53,7 @@ class AlarmReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                // Direct-Boot safe: SaatRepository reads/writes DE mirror when locked.
                 val repo = SaatRepository(context)
                 val snap = repo.loadSnapshot()
                 when (kind) {

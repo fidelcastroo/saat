@@ -130,9 +130,11 @@ class AlarmForegroundService : Service() {
         SyncPrefs.setActiveRings(this, existing)
         _activeRings.value = existing
 
-        if (wasEmpty) {
+        if (wasEmpty && FocusGuard.isFocusBlockActive(this)) {
             // Keep focusBlockActive intact so incoming calls remain blocked while ringing.
             FocusGuard.allowAlarmsTemporarily(this)
+        }
+        if (wasEmpty) {
             saveAndBoostAlarmVolume()
         }
 
@@ -212,6 +214,7 @@ class AlarmForegroundService : Service() {
         val baseMinutes = if (p.todayDateKey == today) p.todayFocusMinutes else 0
 
         val isFocusDone = kind == RingKind.POMODORO_FOCUS
+        val completedMinutes = p.minutesFor(PomodoroMode.FOCUS)
         val (nextMode, nextSessionIndex) = when (p.mode) {
             PomodoroMode.FOCUS -> {
                 if (p.sessionIndex >= 4) {
@@ -223,20 +226,23 @@ class AlarmForegroundService : Service() {
             PomodoroMode.SHORT_BREAK -> PomodoroMode.FOCUS to (p.sessionIndex + 1).coerceIn(1, 4)
             PomodoroMode.LONG_BREAK -> PomodoroMode.FOCUS to 1
         }
+        val nextDuration = p.durationMillisFor(nextMode)
 
-        FocusGuard.disableFocusSilence(appCtx)
+        if (isFocusDone || FocusGuard.isFocusBlockActive(appCtx)) {
+            FocusGuard.disableFocusSilence(appCtx)
+        }
         repo.savePomodoro(
             p.copy(
                 mode = nextMode,
                 status = RunStatus.IDLE,
                 sessionIndex = nextSessionIndex,
-                durationMillis = nextMode.durationMillis,
-                remainingMillis = nextMode.durationMillis,
+                durationMillis = nextDuration,
+                remainingMillis = nextDuration,
                 targetEndElapsedMillis = 0L,
                 targetEndWallMillis = 0L,
                 todayDateKey = today,
                 todaySessions = if (isFocusDone) baseSessions + 1 else baseSessions,
-                todayFocusMinutes = if (isFocusDone) baseMinutes + 25 else baseMinutes,
+                todayFocusMinutes = if (isFocusDone) baseMinutes + completedMinutes else baseMinutes,
                 keepBlockingWhenPaused = false,
                 focusBlockActive = false,
             )

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -43,8 +42,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -54,7 +51,6 @@ import com.example.data.SoundOption
 import com.example.data.WorldCity
 import com.example.system.FocusGuard
 import com.example.system.FocusPermissionStatus
-import com.example.system.TR_LOCALE
 import com.example.system.WORLD_CITY_CATALOG
 import com.example.system.dayShortTr
 import com.example.system.formatClockDiff
@@ -163,6 +159,11 @@ fun AlarmEditorSheet(
     var label by remember { mutableStateOf(editing?.label.orEmpty()) }
     var days by remember { mutableStateOf(editing?.daysOfWeek ?: emptySet()) }
 
+    var keyboardMode by remember { mutableStateOf(false) }
+    var compactInput by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val invalidTimeMsg = stringResource(R.string.picker_invalid_time)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -193,32 +194,23 @@ fun AlarmEditorSheet(
                 color = SaatCream,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Clean numeric hour : minute stepper matching app aesthetic
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                TimeStepperColumn(
-                    value = hour,
-                    max = 23,
-                    onValueChange = { hour = it },
-                    tagPrefix = "alarm_hour",
-                )
-                Text(
-                    text = ":",
-                    style = MaterialTheme.typography.displayMedium,
-                    color = SaatCream,
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                TimeStepperColumn(
-                    value = minute,
-                    max = 59,
-                    onValueChange = { minute = it },
-                    tagPrefix = "alarm_minute",
-                )
-            }
+            // Fast cyclic wheel + one-tap keyboard entry (ZERO +/- buttons!)
+            AlarmQuickTimePicker(
+                hour = hour,
+                minute = minute,
+                onChange = { h, m ->
+                    hour = h
+                    minute = m
+                },
+                errorText = errorText,
+                onClearError = { errorText = null },
+                keyboardMode = keyboardMode,
+                onKeyboardModeChange = { keyboardMode = it },
+                compactInput = compactInput,
+                onCompactInputChange = { compactInput = it },
+            )
 
             Spacer(modifier = Modifier.height(18.dp))
 
@@ -310,7 +302,7 @@ fun AlarmEditorSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -335,7 +327,18 @@ fun AlarmEditorSheet(
                 SaatActionPill(
                     label = stringResource(R.string.alarm_save),
                     primary = true,
-                    onClick = { onSave(hour, minute, label, days) },
+                    onClick = {
+                        if (keyboardMode) {
+                            val parsed = parseCompactTimeOrNull(compactInput)
+                            if (parsed == null) {
+                                errorText = invalidTimeMsg
+                                return@SaatActionPill
+                            }
+                            onSave(parsed.first, parsed.second, label, days)
+                        } else {
+                            onSave(hour, minute, label, days)
+                        }
+                    },
                     modifier = Modifier.weight(1.3f),
                     testTag = "alarm_save_button",
                 )
@@ -345,48 +348,74 @@ fun AlarmEditorSheet(
 }
 
 @Composable
-private fun TimeStepperColumn(
-    value: Int,
-    max: Int,
-    onValueChange: (Int) -> Unit,
-    tagPrefix: String,
+fun PomodoroDurationDialog(
+    title: String,
+    range: IntRange,
+    initialMinutes: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    var minutes by remember { mutableIntStateOf(initialMinutes.coerceIn(range)) }
+    var keyboardMode by remember { mutableStateOf(false) }
+    var keyboardText by remember { mutableStateOf(initialMinutes.toString()) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val invalidMsg = stringResource(R.string.picker_invalid_minutes, range.first, range.last)
+
+    Dialog(onDismissRequest = onDismiss) {
         Surface(
-            modifier = Modifier
-                .width(78.dp)
-                .height(48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { onValueChange(if (value >= max) 0 else value + 1) }
-                .testTag("${tagPrefix}_inc"),
-            shape = RoundedCornerShape(14.dp),
-            color = SaatBackground,
+            shape = RoundedCornerShape(26.dp),
+            color = SaatSurface,
             border = BorderStroke(1.dp, SaatBorder),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text("+", color = SaatGold, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = String.format(TR_LOCALE, "%02d", value),
-            style = MaterialTheme.typography.displayMedium.copy(fontSize = 54.sp),
-            color = SaatCream,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Surface(
-            modifier = Modifier
-                .width(78.dp)
-                .height(48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { onValueChange(if (value <= 0) max else value - 1) }
-                .testTag("${tagPrefix}_dec"),
-            shape = RoundedCornerShape(14.dp),
-            color = SaatBackground,
-            border = BorderStroke(1.dp, SaatBorder),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text("−", color = SaatGold, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = SaatCream, modifier = Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(14.dp))
+
+                SingleMinutesPickerContent(
+                    range = range,
+                    initialMinutes = minutes,
+                    onChange = { minutes = it },
+                    keyboardMode = keyboardMode,
+                    onKeyboardModeChange = { keyboardMode = it },
+                    keyboardText = keyboardText,
+                    onKeyboardTextChange = { keyboardText = it },
+                    errorText = errorText,
+                    onClearError = { errorText = null },
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    SaatActionPill(
+                        label = stringResource(R.string.alarm_cancel),
+                        primary = false,
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        height = 50.dp,
+                    )
+                    SaatActionPill(
+                        label = stringResource(R.string.alarm_save),
+                        primary = true,
+                        onClick = {
+                            if (keyboardMode) {
+                                val parsed = keyboardText.toIntOrNull()
+                                if (parsed == null || parsed !in range) {
+                                    errorText = invalidMsg
+                                    return@SaatActionPill
+                                }
+                                onConfirm(parsed)
+                            } else {
+                                onConfirm(minutes.coerceIn(range))
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        height = 50.dp,
+                        testTag = "pomodoro_duration_save_button",
+                    )
+                }
             }
         }
     }
@@ -538,46 +567,60 @@ fun CustomTimerDialog(
     onDismiss: () -> Unit,
 ) {
     val totalSec = (initialMillis / 1000L).toInt().coerceAtLeast(0)
-    var hoursText by remember { mutableStateOf((totalSec / 3600).takeIf { it > 0 }?.toString().orEmpty()) }
-    var minutesText by remember { mutableStateOf(((totalSec % 3600) / 60).takeIf { it > 0 }?.toString().orEmpty()) }
-    var secondsText by remember { mutableStateOf((totalSec % 60).takeIf { it > 0 }?.toString().orEmpty()) }
+    var hours by remember { mutableIntStateOf((totalSec / 3600).coerceIn(0, 23)) }
+    var minutes by remember { mutableIntStateOf(((totalSec % 3600) / 60).coerceIn(0, 59)) }
+    var seconds by remember { mutableIntStateOf((totalSec % 60).coerceIn(0, 59)) }
+
+    var keyboardMode by remember { mutableStateOf(false) }
+    var hText by remember { mutableStateOf(hours.toString()) }
+    var mText by remember { mutableStateOf(minutes.toString()) }
+    var sText by remember { mutableStateOf(seconds.toString()) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val invalidTimerMsg = stringResource(R.string.picker_invalid_timer)
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(26.dp),
             color = SaatSurface,
             border = BorderStroke(1.dp, SaatBorder),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(22.dp)) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
                     stringResource(R.string.timer_custom_title),
                     style = MaterialTheme.typography.titleMedium,
                     color = SaatCream,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    DurationField(
-                        label = stringResource(R.string.timer_hours_label),
-                        value = hoursText,
-                        onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) hoursText = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                    DurationField(
-                        label = stringResource(R.string.timer_minutes_label),
-                        value = minutesText,
-                        onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) minutesText = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                    DurationField(
-                        label = stringResource(R.string.timer_seconds_label),
-                        value = secondsText,
-                        onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) secondsText = it },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                Spacer(modifier = Modifier.height(14.dp))
+
+                HmsDurationPickerContent(
+                    hours = hours,
+                    minutes = minutes,
+                    seconds = seconds,
+                    onChange = { h, m, s ->
+                        hours = h
+                        minutes = m
+                        seconds = s
+                        errorText = null
+                    },
+                    keyboardMode = keyboardMode,
+                    onKeyboardModeChange = { keyboardMode = it },
+                    hText = hText,
+                    mText = mText,
+                    sText = sText,
+                    onHText = { hText = it },
+                    onMText = { mText = it },
+                    onSText = { sText = it },
+                    errorText = errorText,
+                    onClearError = { errorText = null },
+                )
+
                 Spacer(modifier = Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     SaatActionPill(
                         label = stringResource(R.string.alarm_cancel),
                         primary = false,
@@ -589,49 +632,32 @@ fun CustomTimerDialog(
                         label = stringResource(R.string.alarm_save),
                         primary = true,
                         onClick = {
-                            val h = hoursText.toLongOrNull() ?: 0L
-                            val m = minutesText.toLongOrNull() ?: 0L
-                            val s = secondsText.toLongOrNull() ?: 0L
-                            onConfirm((h * 3600L + m * 60L + s) * 1000L)
+                            if (keyboardMode) {
+                                val h = hText.toIntOrNull() ?: 0
+                                val m = mText.toIntOrNull() ?: 0
+                                val s = sText.toIntOrNull() ?: 0
+                                if (h !in 0..23 || m !in 0..59 || s !in 0..59) {
+                                    errorText = invalidTimerMsg
+                                    return@SaatActionPill
+                                }
+                                val ms = (h * 3600L + m * 60L + s) * 1000L
+                                if (ms <= 0L) {
+                                    errorText = invalidTimerMsg
+                                    return@SaatActionPill
+                                }
+                                onConfirm(ms)
+                            } else {
+                                val ms = (hours * 3600L + minutes * 60L + seconds) * 1000L
+                                onConfirm(ms)
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         height = 50.dp,
+                        testTag = "timer_custom_save_button",
                     )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DurationField(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            placeholder = {
-                Text("00", color = SaatMuted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-            },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = SaatGold,
-                unfocusedBorderColor = SaatBorder,
-                focusedTextColor = SaatCream,
-                unfocusedTextColor = SaatCream,
-                cursorColor = SaatGold,
-                focusedContainerColor = SaatBackground,
-                unfocusedContainerColor = SaatBackground,
-            ),
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(label, color = SaatMuted, fontSize = 12.sp)
     }
 }
 
@@ -760,7 +786,7 @@ fun FocusPermissionsDialog(
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                     color = SaatMuted,
                 )
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 PermissionRow(
                     title = stringResource(R.string.perms_notifications),
@@ -801,8 +827,23 @@ fun FocusPermissionsDialog(
                 PermissionRow(
                     title = stringResource(R.string.perms_battery),
                     granted = status.batteryUnrestricted,
-                    onClick = { onLaunchSettings(FocusGuard.batteryOptimizationIntent()) },
+                    onClick = {
+                        runCatching {
+                            onLaunchSettings(FocusGuard.requestIgnoreBatteryOptimizationsIntent(context))
+                        }.onFailure {
+                            onLaunchSettings(FocusGuard.batteryOptimizationIntent())
+                        }
+                    },
                 )
+                if (!status.batteryUnrestricted) {
+                    Text(
+                        text = stringResource(R.string.perms_battery_hint),
+                        color = SaatMuted.copy(alpha = 0.85f),
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
@@ -845,7 +886,7 @@ private fun PermissionRow(
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = !granted, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
