@@ -1,3 +1,115 @@
 <resources>
-    <string name="app_name">My Application</string>
+    <string name="app_name">Saat</string>
+    <string name="tab_clock">Saat</string>
+    <string name="tab_alarm">Alarm</string>
+    <string name="tab_pomodoro">Pomodoro</string>
+    <string name="tab_timer">Zamanlayıcı</string>
+    <string name="tab_stopwatch">Kronometre</string>
+
+    <string name="clock_title">Saat</string>
+    <string name="clock_pick_city">Şehir seç</string>
+    <string name="clock_same_time">Aynı saat</string>
+    <string name="clock_hours_ahead">%1$d saat ileri</string>
+    <string name="clock_hours_behind">%1$d saat geri</string>
+
+    <string name="alarm_title">Alarmlar</string>
+    <string name="alarm_next_none">AKTİF ALARM YOK</string>
+    <string name="alarm_next_prefix">SONRAKİ: %1$s</string>
+    <string name="alarm_empty">Henüz alarm yok</string>
+    <string name="alarm_add_button">+ Yeni alarm</string>
+    <string name="alarm_edit_title">Alarmı düzenle</string>
+    <string name="alarm_new_title">Yeni alarm</string>
+    <string name="alarm_label_hint">Etiket</string>
+    <string name="alarm_default_label">Alarm</string>
+    <string name="alarm_repeat">Tekrar</string>
+    <string name="alarm_once">Bir kez</string>
+    <string name="alarm_everyday">Her gün</string>
+    <string name="alarm_weekdays">Hafta içi</string>
+    <string name="alarm_weekends">Hafta sonu</string>
+    <string name="alarm_sound">Uyarı sesi</string>
+    <string name="alarm_save">Kaydet</string>
+    <string name="alarm_delete">Sil</string>
+    <string name="alarm_cancel">Vazgeç</string>
+    <string name="alarm_delete_confirm_title">Alarmı sil</string>
+    <string name="alarm_delete_confirm_msg">Bu alarm kalıcı olarak silinsin mi?</string>
+
+    <string name="pomodoro_eyebrow">ODAK MODU</string>
+    <string name="pomodoro_title">Pomodoro</string>
+    <string name="pomodoro_mode_focus">Odak 25 dk</string>
+    <string name="pomodoro_mode_short">Kısa mola 5</string>
+    <string name="pomodoro_mode_long">Uzun mola 15</string>
+    <string name="pomodoro_session_progress">%1$d / 4 oturum</string>
+    <string name="pomodoro_reset">Sıfırla</string>
+    <string name="pomodoro_start">Başlat</string>
+    <string name="pomodoro_pause">Duraklat</string>
+    <string name="pomodoro_resume">Devam</string>
+    <string name="pomodoro_skip">Atla</string>
+    <string name="pomodoro_task_empty">Görev ekle</string>
+    <string name="pomodoro_task_subtitle">Şu anki görev</string>
+    <string name="pomodoro_today_title">Bugünkü odak</string>
+    <string name="pomodoro_today_sessions">%1$d oturum</string>
+    <string name="pomodoro_today_minutes">%1$d dk</string>
+    <string name="pomodoro_task_dialog_title">Görev adı</string>
+    <string name="pomodoro_task_dialog_hint">Örn. Sunum taslağı</string>
+    <string name="pomodoro_pause_dialog_title">Odak duraklatıldı</string>
+    <string name="pomodoro_pause_dialog_msg">Bildirim ve arama engelleme de duraklatılsın mı?</string>
+    <string name="pomodoro_pause_allow">Evet, geçici aç</string>
+    <string name="pomodoro_pause_keep">Hayır, engelleme sürsün</string>
+
+    <string name="timer_eyebrow">GERİ SAYIM</string>
+    <string name="timer_title">Zamanlayıcı</string>
+    <string name="timer_preset_1">1 dk</string>
+    <string name="timer_preset_5">5 dk</string>
+    <string name="timer_preset_10">10 dk</string>
+    <string name="timer_preset_30">30 dk</string>
+    <string name="timer_end_at">Bitiş %1$s</string>
+    <string name="timer_paused">Duraklatıldı</string>
+    <string name="timer_cancel">İptal</string>
+    <string name="timer_sound_label">Uyarı sesi</string>
+    <string name="timer_custom_title">Özel süre</string>
+    <string name="timer_hours_label">Saat</string>
+    <string name="timer_minutes_label">Dakika</string>
+    <string name="timer_seconds_label">Saniye</string>
+
+    <string name="stopwatch_eyebrow">TUR %1$d</string>
+    <string name="stopwatch_title">Kronometre</string>
+    <string name="stopwatch_total_label">Toplam süre</string>
+    <string name="stopwatch_lap">Tur</string>
+    <string name="stopwatch_reset">Sıfırla</string>
+    <string name="stopwatch_start">Başlat</string>
+    <string name="stopwatch_stop">Durdur</string>
+    <string name="stopwatch_resume">Devam</string>
+    <string name="stopwatch_lap_item">Tur %1$d</string>
+
+    <string name="sound_picker_title">Uyarı sesi seç</string>
+    <string name="sound_default_alarm">Varsayılan alarm</string>
+    <string name="sound_builtin_fallback">Yerleşik uyarı tonu</string>
+
+    <string name="perms_dialog_title">Odak izinleri gerekli</string>
+    <string name="perms_dialog_msg">Pomodoro sırasında bildirimleri susturmak, gelen aramaları engellemek ve süre bitince kesintisiz tam ekran zil çalmak için aşağıdaki izinler gereklidir.</string>
+    <string name="perms_note_limits">Acil durum numaraları engellenemez. Üçüncü taraf VoIP aramaları arama engellemeden geçmez, ancak bildirim ve sesleri susturulur.</string>
+    <string name="perms_notifications">Bildirim izni</string>
+    <string name="perms_dnd">Rahatsız Etme erişimi</string>
+    <string name="perms_call_screening">Arama filtreleme rolü</string>
+    <string name="perms_contacts">Rehber izni (kayıtlı aramalar için)</string>
+    <string name="perms_full_screen">Tam ekran uyarı izni</string>
+    <string name="perms_exact_alarm">Kesin alarm izni</string>
+    <string name="perms_battery">Kısıtlamasız pil (önerilen)</string>
+    <string name="perms_grant">İzin ver</string>
+    <string name="perms_granted">Hazır</string>
+    <string name="perms_close">Kapat</string>
+    <string name="perms_continue">Başlat</string>
+
+    <string name="ring_complete">Tamamla</string>
+    <string name="ring_dismiss">Kapat</string>
+    <string name="ring_snooze_10">Ertele (10 dk)</string>
+    <string name="ring_pomodoro_focus_done">Odak oturumu tamamlandı</string>
+    <string name="ring_pomodoro_short_done">Kısa mola tamamlandı</string>
+    <string name="ring_pomodoro_long_done">Uzun mola tamamlandı</string>
+    <string name="ring_timer_done">Zamanlayıcı doldu</string>
+    <string name="ring_alarm_default">Alarm çalıyor</string>
+
+    <string name="notif_channel_alarm">Alarmlar ve uyarılar</string>
+    <string name="notif_channel_focus">Odak modu</string>
+    <string name="notif_zen_rule_name">Saat Odak Modu</string>
 </resources>
