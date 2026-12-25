@@ -22,6 +22,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +81,7 @@ fun AlarmScreen(
     val defaultSound = remember { resolveDefaultAlarmSound(context) }
 
     var showEditor by remember { mutableStateOf(false) }
+    var editorSessionId by remember { mutableIntStateOf(0) }
     var editingAlarm by remember { mutableStateOf<AlarmItem?>(null) }
     var selectedSound by remember { mutableStateOf(defaultSound) }
     var showSoundPicker by remember { mutableStateOf(false) }
@@ -150,6 +153,7 @@ fun AlarmScreen(
                                         title = alarm.soundTitle.ifBlank { defaultSound.title },
                                         category = "Alarm",
                                     )
+                                    editorSessionId++
                                     showEditor = true
                                 },
                                 onLongClick = { pendingDelete = alarm },
@@ -207,6 +211,7 @@ fun AlarmScreen(
                     onClick = {
                         editingAlarm = null
                         selectedSound = defaultSound
+                        editorSessionId++
                         showEditor = true
                     },
                 )
@@ -227,26 +232,28 @@ fun AlarmScreen(
     }
 
     if (showEditor) {
-        AlarmEditorSheet(
-            editing = editingAlarm,
-            defaultSound = defaultSound,
-            selectedSound = selectedSound,
-            onPickSoundClick = {
-                onLoadSounds()
-                showSoundPicker = true
-            },
-            onSave = { hour, minute, label, days ->
-                onSaveAlarm(editingAlarm?.id, hour, minute, label, days, selectedSound)
-                showEditor = false
-            },
-            onDelete = editingAlarm?.let { existing ->
-                {
-                    onDeleteAlarm(existing.id)
+        key(editorSessionId) {
+            AlarmEditorSheet(
+                editing = editingAlarm,
+                defaultSound = defaultSound,
+                selectedSound = selectedSound,
+                onPickSoundClick = {
+                    onLoadSounds()
+                    showSoundPicker = true
+                },
+                onSave = { hour, minute, label, days ->
+                    onSaveAlarm(editingAlarm?.id, hour, minute, label, days, selectedSound)
                     showEditor = false
-                }
-            },
-            onDismiss = { showEditor = false },
-        )
+                },
+                onDelete = editingAlarm?.let { existing ->
+                    {
+                        onDeleteAlarm(existing.id)
+                        showEditor = false
+                    }
+                },
+                onDismiss = { showEditor = false },
+            )
+        }
     }
 
     if (showSoundPicker) {

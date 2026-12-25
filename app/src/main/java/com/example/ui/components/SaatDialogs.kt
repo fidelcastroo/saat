@@ -203,10 +203,8 @@ fun AlarmEditorSheet(
             AlarmQuickTimePicker(
                 hour = hour,
                 minute = minute,
-                onChange = { h, m ->
-                    hour = h
-                    minute = m
-                },
+                onHourChange = { hour = it },
+                onMinuteChange = { minute = it },
                 errorText = errorText,
                 onClearError = { errorText = null },
                 keyboardMode = keyboardMode,
@@ -651,10 +649,16 @@ fun CustomTimerDialog(
                     hours = hours,
                     minutes = minutes,
                     seconds = seconds,
-                    onChange = { h, m, s ->
-                        hours = h
-                        minutes = m
-                        seconds = s
+                    onHoursChange = {
+                        hours = it
+                        errorText = null
+                    },
+                    onMinutesChange = {
+                        minutes = it
+                        errorText = null
+                    },
+                    onSecondsChange = {
+                        seconds = it
                         errorText = null
                     },
                     keyboardMode = keyboardMode,

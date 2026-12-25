@@ -1,7 +1,9 @@
 package com.example
 
 import com.example.system.formatRemainingUntil
+import com.example.ui.components.parseCompactTimeOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -40,5 +42,15 @@ class ExampleUnitTest {
         val res = formatRemainingUntil(now + diff, now)
         assertEquals("2 gün 4 sa 15 dk", res.shortText)
         assertEquals("2 gün 4 saat 15 dakika sonra çalacak", res.longText)
+    }
+
+    @Test
+    fun parseCompactTimeOrNull_validAndInvalidCases() {
+        assertEquals(7 to 30, parseCompactTimeOrNull("0730"))
+        assertEquals(0 to 0, parseCompactTimeOrNull("0000"))
+        assertEquals(23 to 59, parseCompactTimeOrNull("2359"))
+        assertNull(parseCompactTimeOrNull("2400"))
+        assertNull(parseCompactTimeOrNull("1260"))
+        assertNull(parseCompactTimeOrNull(""))
     }
 }

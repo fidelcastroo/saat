@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -58,6 +59,8 @@ import com.example.ui.theme.SaatGold
 import com.example.ui.theme.SaatMuted
 import com.example.ui.theme.SaatSurface
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 
@@ -82,7 +85,7 @@ fun WheelNumberColumn(
     val count = valueList.size.coerceAtLeast(1)
     val virtualCount = remember(count) { count * 400 }
     val baseStart = remember(count) { (virtualCount / 2) - ((virtualCount / 2) % count) }
-    val initialOffset = remember(values, selectedValue) {
+    val initialOffset = remember(values) {
         valueList.indexOf(selectedValue).coerceAtLeast(0)
     }
 
@@ -91,9 +94,21 @@ fun WheelNumberColumn(
     val snapBehavior = rememberSnapFlingBehavior(lazyListState = listState, snapPosition = SnapPosition.Center)
     val haptic = LocalHapticFeedback.current
 
-    // Keep wheel centered cleanly if parent updates value programmatically (e.g. from keyboard mode)
+    // Always invoke the latest parent callback and compare against the latest selectedValue
+    // so long-lived LaunchedEffect collectors never capture stale closures.
+    val currentOnValueSelected by rememberUpdatedState(onValueSelected)
+    val currentSelectedValue by rememberUpdatedState(selectedValue)
+
+    // Keep wheel centered when parent updates value programmatically (e.g. from keyboard mode),
+    // waiting for initial layout and never interrupting an active user scroll/fling.
     LaunchedEffect(selectedValue, values) {
-        val currentIdx = centerItemIndex(listState.layoutInfo.visibleItemsInfo, listState.layoutInfo.viewportStartOffset, listState.layoutInfo.viewportEndOffset)
+        if (listState.layoutInfo.visibleItemsInfo.isEmpty()) {
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
+        }
+        if (listState.isScrollInProgress) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val currentIdx = centerItemIndexOrNull(info.visibleItemsInfo, info.viewportStartOffset, info.viewportEndOffset)
+            ?: return@LaunchedEffect
         val currentVal = valueList[(currentIdx % count + count) % count]
         if (currentVal != selectedValue) {
             val targetIdx = baseStart + valueList.indexOf(selectedValue).coerceAtLeast(0)
@@ -101,25 +116,24 @@ fun WheelNumberColumn(
         }
     }
 
-    val centeredIndex by remember {
+    val centeredIndexOrNull by remember(listState, virtualCount) {
         derivedStateOf {
             val info = listState.layoutInfo
-            centerItemIndex(info.visibleItemsInfo, info.viewportStartOffset, info.viewportEndOffset)
-                .coerceIn(0, virtualCount - 1)
+            centerItemIndexOrNull(info.visibleItemsInfo, info.viewportStartOffset, info.viewportEndOffset)
+                ?.coerceIn(0, virtualCount - 1)
         }
     }
+    val centeredIndex = centeredIndexOrNull ?: (baseStart + initialOffset)
 
     LaunchedEffect(listState, valueList) {
-        var first = true
-        snapshotFlow { centeredIndex }
+        snapshotFlow { centeredIndexOrNull }
+            .filterNotNull()
             .map { idx -> valueList[(idx % count + count) % count] }
             .distinctUntilChanged()
             .collect { value ->
-                if (first) {
-                    first = false
-                } else {
+                if (value != currentSelectedValue) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onValueSelected(value)
+                    currentOnValueSelected(value)
                 }
             }
     }
@@ -213,14 +227,14 @@ fun WheelNumberColumn(
     }
 }
 
-private fun centerItemIndex(
+private fun centerItemIndexOrNull(
     visibleItems: List<androidx.compose.foundation.lazy.LazyListItemInfo>,
     viewportStart: Int,
     viewportEnd: Int,
-): Int {
-    if (visibleItems.isEmpty()) return 0
+): Int? {
+    if (visibleItems.isEmpty()) return null
     val center = (viewportStart + viewportEnd) / 2
-    return visibleItems.minByOrNull { abs((it.offset + it.size / 2) - center) }?.index ?: visibleItems.first().index
+    return visibleItems.minByOrNull { abs((it.offset + it.size / 2) - center) }?.index
 }
 
 @Composable
@@ -256,7 +270,8 @@ fun PickerModeToggleChip(
 fun AlarmQuickTimePicker(
     hour: Int,
     minute: Int,
-    onChange: (hour: Int, minute: Int) -> Unit,
+    onHourChange: (Int) -> Unit,
+    onMinuteChange: (Int) -> Unit,
     errorText: String?,
     onClearError: () -> Unit,
     keyboardMode: Boolean,
@@ -273,9 +288,10 @@ fun AlarmQuickTimePicker(
                 WheelNumberColumn(
                     values = 0..23,
                     selectedValue = hour,
-                    onValueSelected = { onChange(it, minute) },
+                    onValueSelected = onHourChange,
                     onCenterTap = {
                         onCompactInputChange(String.format(TR_LOCALE, "%02d%02d", hour, minute))
+                        onClearError()
                         onKeyboardModeChange(true)
                     },
                     unitLabel = stringResource(R.string.picker_hour_short),
@@ -290,9 +306,10 @@ fun AlarmQuickTimePicker(
                 WheelNumberColumn(
                     values = 0..59,
                     selectedValue = minute,
-                    onValueSelected = { onChange(hour, it) },
+                    onValueSelected = onMinuteChange,
                     onCenterTap = {
                         onCompactInputChange(String.format(TR_LOCALE, "%02d%02d", hour, minute))
+                        onClearError()
                         onKeyboardModeChange(true)
                     },
                     unitLabel = stringResource(R.string.picker_min_short),
@@ -306,6 +323,12 @@ fun AlarmQuickTimePicker(
                     val digits = raw.filter(Char::isDigit).take(4)
                     onCompactInputChange(digits)
                     onClearError()
+                    if (digits.length == 4) {
+                        parseCompactTimeOrNull(digits)?.let { (parsedH, parsedM) ->
+                            onHourChange(parsedH)
+                            onMinuteChange(parsedM)
+                        }
+                    }
                 },
                 placeholder = {
                     Text("0730", color = SaatMuted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
@@ -394,8 +417,13 @@ fun SingleMinutesPickerContent(
             OutlinedTextField(
                 value = keyboardText,
                 onValueChange = { raw ->
-                    onKeyboardTextChange(raw.filter(Char::isDigit).take(3))
+                    val digits = raw.filter(Char::isDigit).take(3)
+                    onKeyboardTextChange(digits)
                     onClearError()
+                    val parsed = digits.toIntOrNull()
+                    if (parsed != null && parsed in range) {
+                        onChange(parsed)
+                    }
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -442,7 +470,9 @@ fun HmsDurationPickerContent(
     hours: Int,
     minutes: Int,
     seconds: Int,
-    onChange: (h: Int, m: Int, s: Int) -> Unit,
+    onHoursChange: (Int) -> Unit,
+    onMinutesChange: (Int) -> Unit,
+    onSecondsChange: (Int) -> Unit,
     keyboardMode: Boolean,
     onKeyboardModeChange: (Boolean) -> Unit,
     hText: String,
@@ -463,11 +493,12 @@ fun HmsDurationPickerContent(
                 WheelNumberColumn(
                     values = 0..23,
                     selectedValue = hours,
-                    onValueSelected = { onChange(it, minutes, seconds) },
+                    onValueSelected = onHoursChange,
                     onCenterTap = {
                         onHText(hours.toString())
                         onMText(minutes.toString())
                         onSText(seconds.toString())
+                        onClearError()
                         onKeyboardModeChange(true)
                     },
                     unitLabel = stringResource(R.string.picker_hour_short),
@@ -477,11 +508,12 @@ fun HmsDurationPickerContent(
                 WheelNumberColumn(
                     values = 0..59,
                     selectedValue = minutes,
-                    onValueSelected = { onChange(hours, it, seconds) },
+                    onValueSelected = onMinutesChange,
                     onCenterTap = {
                         onHText(hours.toString())
                         onMText(minutes.toString())
                         onSText(seconds.toString())
+                        onClearError()
                         onKeyboardModeChange(true)
                     },
                     unitLabel = stringResource(R.string.picker_min_short),
@@ -491,11 +523,12 @@ fun HmsDurationPickerContent(
                 WheelNumberColumn(
                     values = 0..59,
                     selectedValue = seconds,
-                    onValueSelected = { onChange(hours, minutes, it) },
+                    onValueSelected = onSecondsChange,
                     onCenterTap = {
                         onHText(hours.toString())
                         onMText(minutes.toString())
                         onSText(seconds.toString())
+                        onClearError()
                         onKeyboardModeChange(true)
                     },
                     unitLabel = stringResource(R.string.picker_sec_short),
@@ -507,19 +540,34 @@ fun HmsDurationPickerContent(
                 NumericBoxField(
                     label = stringResource(R.string.timer_hours_label),
                     value = hText,
-                    onValueChange = { onHText(it.filter(Char::isDigit).take(2)); onClearError() },
+                    onValueChange = {
+                        val digits = it.filter(Char::isDigit).take(2)
+                        onHText(digits)
+                        onClearError()
+                        digits.toIntOrNull()?.takeIf { v -> v in 0..23 }?.let(onHoursChange)
+                    },
                     modifier = Modifier.weight(1f),
                 )
                 NumericBoxField(
                     label = stringResource(R.string.timer_minutes_label),
                     value = mText,
-                    onValueChange = { onMText(it.filter(Char::isDigit).take(2)); onClearError() },
+                    onValueChange = {
+                        val digits = it.filter(Char::isDigit).take(2)
+                        onMText(digits)
+                        onClearError()
+                        digits.toIntOrNull()?.takeIf { v -> v in 0..59 }?.let(onMinutesChange)
+                    },
                     modifier = Modifier.weight(1f),
                 )
                 NumericBoxField(
                     label = stringResource(R.string.timer_seconds_label),
                     value = sText,
-                    onValueChange = { onSText(it.filter(Char::isDigit).take(2)); onClearError() },
+                    onValueChange = {
+                        val digits = it.filter(Char::isDigit).take(2)
+                        onSText(digits)
+                        onClearError()
+                        digits.toIntOrNull()?.takeIf { v -> v in 0..59 }?.let(onSecondsChange)
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }
