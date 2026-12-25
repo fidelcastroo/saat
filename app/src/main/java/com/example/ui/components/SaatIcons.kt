@@ -209,4 +209,25 @@ object SaatIcons {
             }
         }.build()
     }
+
+    val Close: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "SaatClose",
+            defaultWidth = 20.dp,
+            defaultHeight = 20.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(6.5f, 6.5f)
+                lineTo(17.5f, 17.5f)
+                moveTo(17.5f, 6.5f)
+                lineTo(6.5f, 17.5f)
+            }
+        }.build()
+    }
 }

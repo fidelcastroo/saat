@@ -4,13 +4,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.data.RingKind
 import com.example.data.RunStatus
 import com.example.data.SaatRepository
 import com.example.service.AlarmForegroundService
 import com.example.system.AlarmScheduler
-import com.example.system.FocusGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -18,12 +18,9 @@ import kotlinx.coroutines.launch
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pendingResult = goAsync()
-        val pm = context.getSystemService(PowerManager::class.java)
-        val wakeLock = pm?.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "saat:alarm_receiver_wakelock",
-        )
-        runCatching { wakeLock?.acquire(10_000L) }
+        // Acquire shared 60s handoff WakeLock immediately; AlarmForegroundService releases it
+        // ONLY after acquiring its own serviceWakeLock so CPU never sleeps in between.
+        AlarmForegroundService.acquireHandoffWakeLock(context)
 
         val kindName = intent.getStringExtra(AlarmScheduler.EXTRA_KIND) ?: RingKind.ALARM.name
         val kind = runCatching { RingKind.valueOf(kindName) }.getOrDefault(RingKind.ALARM)
@@ -34,27 +31,40 @@ class AlarmReceiver : BroadcastReceiver() {
         val ringId = intent.getStringExtra(AlarmScheduler.EXTRA_RING_ID) ?: "${kind.name}_${System.currentTimeMillis()}"
         val isSnooze = intent.getBooleanExtra(AlarmScheduler.EXTRA_IS_SNOOZE, false)
 
-        // Rule 6: Only adjust DND if Pomodoro focus blocking is actually active right now.
-        // Alarm, Timer, Stopwatch, and Breaks NEVER enable or modify DND on their own.
-        if (FocusGuard.isFocusBlockActive(context)) {
-            FocusGuard.allowAlarmsTemporarily(context)
+        Log.i(TAG, "onReceive kind=$kind ringId=$ringId alarmId=$alarmId isSnooze=$isSnooze")
+
+        val appCtx = context.applicationContext
+        try {
+            val serviceIntent = Intent(appCtx, AlarmForegroundService::class.java).apply {
+                action = AlarmForegroundService.ACTION_TRIGGER
+                putExtra(AlarmForegroundService.EXTRA_KIND, kind.name)
+                putExtra(AlarmForegroundService.EXTRA_TITLE, title)
+                putExtra(AlarmForegroundService.EXTRA_SUBTITLE, subtitle)
+                putExtra(AlarmForegroundService.EXTRA_SOUND_URI, soundUri)
+                putExtra(AlarmForegroundService.EXTRA_ALARM_ID, alarmId)
+                putExtra(AlarmForegroundService.EXTRA_RING_ID, ringId)
+            }
+            // Start foreground service directly; FocusGuard.allowAlarmsTemporarily runs inside
+            // AlarmForegroundService AFTER startForeground() and BEFORE MediaPlayer.start().
+            ContextCompat.startForegroundService(appCtx, serviceIntent)
+            Log.i(TAG, "startForegroundService requested for ringId=$ringId")
+        } catch (err: Throwable) {
+            Log.e(TAG, "startForegroundService FAILED for ringId=$ringId: ${err.message}", err)
+            AlarmForegroundService.releaseHandoffWakeLock()
+        } finally {
+            // Finish goAsync() immediately after startForegroundService() to avoid ANR risk.
+            pendingResult.finish()
         }
 
-        val serviceIntent = Intent(context, AlarmForegroundService::class.java).apply {
-            action = AlarmForegroundService.ACTION_TRIGGER
-            putExtra(AlarmForegroundService.EXTRA_KIND, kind.name)
-            putExtra(AlarmForegroundService.EXTRA_TITLE, title)
-            putExtra(AlarmForegroundService.EXTRA_SUBTITLE, subtitle)
-            putExtra(AlarmForegroundService.EXTRA_SOUND_URI, soundUri)
-            putExtra(AlarmForegroundService.EXTRA_ALARM_ID, alarmId)
-            putExtra(AlarmForegroundService.EXTRA_RING_ID, ringId)
-        }
-        ContextCompat.startForegroundService(context, serviceIntent)
-
+        // Persist one-shot disable / repeating reschedule / RINGING state asynchronously
+        // under a brief scoped WakeLock so receiver never blocks or risks ANR.
+        val pm = appCtx.getSystemService(PowerManager::class.java)
+        val ioLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "saat:alarm_receiver_io")
+        runCatching { ioLock?.acquire(10_000L) }
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // Direct-Boot safe: SaatRepository reads/writes DE mirror when locked.
-                val repo = SaatRepository(context)
+                val repo = SaatRepository(appCtx)
                 val snap = repo.loadSnapshot()
                 when (kind) {
                     RingKind.ALARM -> {
@@ -67,7 +77,7 @@ class AlarmReceiver : BroadcastReceiver() {
                                     }
                                     repo.saveAlarms(updated)
                                 } else {
-                                    AlarmScheduler.scheduleAlarm(context, alarm)
+                                    AlarmScheduler.scheduleAlarm(appCtx, alarm)
                                 }
                             }
                         }
@@ -91,12 +101,17 @@ class AlarmReceiver : BroadcastReceiver() {
                         )
                     }
                 }
+            } catch (err: Throwable) {
+                Log.w(TAG, "Async receiver persistence failed: ${err.message}")
             } finally {
                 runCatching {
-                    if (wakeLock?.isHeld == true) wakeLock.release()
+                    if (ioLock?.isHeld == true) ioLock.release()
                 }
-                pendingResult.finish()
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "AlarmRing"
     }
 }

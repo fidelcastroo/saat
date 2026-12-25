@@ -20,18 +20,23 @@ import com.example.service.AlarmForegroundService
 import com.example.system.AlarmScheduler
 import com.example.system.FocusGuard
 import com.example.system.FocusPermissionStatus
+import com.example.R
 import com.example.system.calculateStableAlarmRequestCode
 import com.example.system.currentBootCount
 import com.example.system.currentDateKey
+import com.example.system.formatRemainingUntil
 import com.example.system.listDeviceSounds
 import com.example.system.resolveRemainingMillis
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class ClockUiState(
     val selectedTab: SaatTab = SaatTab.CLOCK,
@@ -58,6 +63,11 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(ClockUiState())
     val uiState: StateFlow<ClockUiState> = _uiState.asStateFlow()
 
+    private val alarmMessageEvents = Channel<String>(Channel.CONFLATED)
+    val alarmMessages = alarmMessageEvents.receiveAsFlow()
+
+    private val latestMutationToken = AtomicLong(0L)
+
     init {
         AlarmForegroundService.ensureNotificationChannel(appContext)
         reloadFromStorage(reconcileFocus = true)
@@ -75,8 +85,13 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reloadFromStorage(reconcileFocus: Boolean = false) {
+        val tokenBeforeRead = latestMutationToken.get()
         viewModelScope.launch(Dispatchers.IO) {
             val snap = repository.loadSnapshot()
+            if (latestMutationToken.get() != tokenBeforeRead) {
+                // Skip stale disk snapshot so newer in-memory selections (custom duration, cleared task) are never overwritten.
+                return@launch
+            }
             val p = snap.pomodoro
             val shouldStayBlocked = (p.status == RunStatus.RINGING && p.mode == PomodoroMode.FOCUS) ||
                 (p.status == RunStatus.RUNNING && p.mode == PomodoroMode.FOCUS) ||
@@ -129,6 +144,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value.snapshot.pomodoro
         val today = currentDateKey()
         if (current.todayDateKey.isNotEmpty() && current.todayDateKey != today) {
+            latestMutationToken.incrementAndGet()
             val rolled = current.copy(todayDateKey = today, todaySessions = 0, todayFocusMinutes = 0)
             _uiState.update { it.copy(snapshot = it.snapshot.copy(pomodoro = rolled)) }
             viewModelScope.launch(Dispatchers.IO) { repository.savePomodoro(rolled) }
@@ -141,6 +157,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- World Clock ---
     fun replaceWorldCity(index: Int, city: WorldCity) {
+        latestMutationToken.incrementAndGet()
         val current = _uiState.value.snapshot.worldCities.toMutableList()
         if (index !in current.indices) return
         current[index] = city.copy(id = "${city.id}_$index")
@@ -150,6 +167,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Alarms ---
     fun saveAlarm(existingId: String?, hour: Int, minute: Int, label: String, daysOfWeek: Set<Int>, sound: SoundOption) {
+        latestMutationToken.incrementAndGet()
         val current = _uiState.value.snapshot.alarms.toMutableList()
         val id = existingId ?: UUID.randomUUID().toString()
         val requestCode = existingId?.let { oldId ->
@@ -178,11 +196,19 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(snapshot = it.snapshot.copy(alarms = sorted)) }
         viewModelScope.launch(Dispatchers.IO) {
             repository.saveAlarms(sorted)
-            AlarmScheduler.scheduleAlarm(appContext, item)
+            val triggerAt = AlarmScheduler.scheduleAlarm(appContext, item)
+            if (triggerAt != null) {
+                val msg = appContext.getString(
+                    R.string.alarm_toast_scheduled,
+                    formatRemainingUntil(triggerAt).longText,
+                )
+                alarmMessageEvents.trySend(msg)
+            }
         }
     }
 
     fun toggleAlarm(alarmId: String, enabled: Boolean) {
+        latestMutationToken.incrementAndGet()
         val current = _uiState.value.snapshot.alarms.map {
             if (it.id == alarmId) it.copy(enabled = enabled) else it
         }
@@ -191,7 +217,14 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             repository.saveAlarms(current)
             val target = current.find { it.id == alarmId } ?: return@launch
             if (enabled) {
-                AlarmScheduler.scheduleAlarm(appContext, target)
+                val triggerAt = AlarmScheduler.scheduleAlarm(appContext, target)
+                if (triggerAt != null) {
+                    val msg = appContext.getString(
+                        R.string.alarm_toast_scheduled,
+                        formatRemainingUntil(triggerAt).longText,
+                    )
+                    alarmMessageEvents.trySend(msg)
+                }
             } else {
                 AlarmScheduler.cancelAlarm(appContext, target)
                 AlarmForegroundService.sendDismissByAlarmId(appContext, alarmId)
@@ -200,6 +233,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteAlarm(alarmId: String) {
+        latestMutationToken.incrementAndGet()
         val target = _uiState.value.snapshot.alarms.find { it.id == alarmId }
         val remaining = _uiState.value.snapshot.alarms.filterNot { it.id == alarmId }
         _uiState.update { it.copy(snapshot = it.snapshot.copy(alarms = remaining)) }
@@ -216,6 +250,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     fun selectPomodoroMode(mode: PomodoroMode) {
         val p = _uiState.value.snapshot.pomodoro
         if (p.mode == mode && p.status == RunStatus.IDLE) return
+        latestMutationToken.incrementAndGet()
         AlarmScheduler.cancelPomodoro(appContext)
         if (p.focusBlockActive || SyncPrefs.getFocusBlockActive(appContext)) {
             FocusGuard.disableFocusSilence(appContext)
@@ -241,6 +276,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updatePomodoroModeDuration(mode: PomodoroMode, minutes: Int) {
+        latestMutationToken.incrementAndGet()
         val range = when (mode) {
             PomodoroMode.FOCUS -> 1..180
             PomodoroMode.SHORT_BREAK -> 1..60
@@ -317,9 +353,26 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updatePomodoroTask(taskName: String) {
-        val updated = _uiState.value.snapshot.pomodoro.copy(taskName = taskName.trim())
+        latestMutationToken.incrementAndGet()
+        val cleaned = taskName.trim()
+        val updated = _uiState.value.snapshot.pomodoro.copy(taskName = cleaned)
         _uiState.update { it.copy(snapshot = it.snapshot.copy(pomodoro = updated)) }
-        viewModelScope.launch(Dispatchers.IO) { repository.savePomodoro(updated) }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.savePomodoro(updated)
+            if (
+                updated.status == RunStatus.RUNNING &&
+                updated.mode == PomodoroMode.FOCUS &&
+                updated.targetEndWallMillis > System.currentTimeMillis()
+            ) {
+                AlarmScheduler.schedulePomodoro(
+                    context = appContext,
+                    mode = updated.mode,
+                    triggerAtWallMillis = updated.targetEndWallMillis,
+                    taskName = updated.taskName,
+                    soundUri = updated.soundUri,
+                )
+            }
+        }
     }
 
     fun onPomodoroPrimaryClick() {
@@ -363,6 +416,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startPomodoroInternal() {
+        latestMutationToken.incrementAndGet()
         val p = _uiState.value.snapshot.pomodoro
         val modeDuration = p.durationMillisFor(p.mode)
         val remaining = if (p.status == RunStatus.PAUSED && p.remainingMillis > 0L) {
@@ -408,6 +462,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pausePomodoro(keepBlocking: Boolean) {
+        latestMutationToken.incrementAndGet()
         val p = _uiState.value.snapshot.pomodoro
         val remaining = resolveRemainingMillis(
             remainingWhenPaused = p.remainingMillis,
@@ -444,6 +499,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetPomodoro() {
+        latestMutationToken.incrementAndGet()
         val p = _uiState.value.snapshot.pomodoro
         AlarmScheduler.cancelPomodoro(appContext)
         if (p.focusBlockActive || SyncPrefs.getFocusBlockActive(appContext)) {
@@ -469,6 +525,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun skipPomodoro() {
+        latestMutationToken.incrementAndGet()
         val p = _uiState.value.snapshot.pomodoro
         AlarmScheduler.cancelPomodoro(appContext)
         if (p.focusBlockActive || SyncPrefs.getFocusBlockActive(appContext)) {
@@ -506,6 +563,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Timer ---
     fun selectTimerDuration(millis: Long) {
+        latestMutationToken.incrementAndGet()
         val safe = millis.coerceAtLeast(0L)
         AlarmScheduler.cancelTimer(appContext)
         val updated = _uiState.value.snapshot.timer.copy(
@@ -525,6 +583,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             RunStatus.IDLE, RunStatus.PAUSED -> {
                 val remaining = if (t.status == RunStatus.PAUSED) t.remainingMillis else t.selectedDurationMillis
                 if (remaining <= 0L) return
+                latestMutationToken.incrementAndGet()
                 val endElapsed = SystemClock.elapsedRealtime() + remaining
                 val endWall = System.currentTimeMillis() + remaining
                 val updated = t.copy(
@@ -542,6 +601,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             RunStatus.RUNNING -> {
+                latestMutationToken.incrementAndGet()
                 val remaining = resolveRemainingMillis(
                     remainingWhenPaused = t.remainingMillis,
                     targetEndElapsedMillis = t.targetEndElapsedMillis,
@@ -569,6 +629,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelTimer() {
+        latestMutationToken.incrementAndGet()
         val t = _uiState.value.snapshot.timer
         AlarmScheduler.cancelTimer(appContext)
         val updated = t.copy(
@@ -582,6 +643,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTimerSound(option: SoundOption) {
+        latestMutationToken.incrementAndGet()
         val updated = _uiState.value.snapshot.timer.copy(
             soundUri = option.uri,
             soundTitle = option.title,
@@ -614,6 +676,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onStopwatchPrimaryClick() {
+        latestMutationToken.incrementAndGet()
         val sw = _uiState.value.snapshot.stopwatch
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
@@ -644,6 +707,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
         val sw = _uiState.value.snapshot.stopwatch
         when (sw.status) {
             RunStatus.RUNNING -> {
+                latestMutationToken.incrementAndGet()
                 val total = currentStopwatchElapsedMillis()
                 val prevTotal = sw.laps.firstOrNull()?.totalMillis ?: 0L
                 val split = (total - prevTotal).coerceAtLeast(0L)
@@ -658,6 +722,7 @@ class ClockViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             RunStatus.PAUSED -> {
+                latestMutationToken.incrementAndGet()
                 val updated = sw.copy(
                     status = RunStatus.IDLE,
                     accumulatedMillis = 0L,

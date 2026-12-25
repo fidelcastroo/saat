@@ -198,6 +198,65 @@ fun computeNextAlarmTrigger(alarm: AlarmItem, now: ZonedDateTime = ZonedDateTime
     return candidate.plusDays(1)
 }
 
+data class RemainingUntilText(
+    val longText: String,
+    val shortText: String,
+)
+
+/**
+ * Formats the remaining wall-clock duration until an alarm triggers.
+ * - < 60_000 ms -> "< 1 dk" / "1 dakikadan az süre sonra çalacak"
+ * - >= 60_000 ms -> rounded UP (ceil) to the next full minute
+ * - >= 24h -> includes days ("2 gün 3 saat 14 dakika sonra çalacak" / "2 gün 3 sa 14 dk")
+ */
+fun formatRemainingUntil(
+    triggerAtWallMillis: Long,
+    nowMillis: Long = System.currentTimeMillis(),
+): RemainingUntilText {
+    val diff = triggerAtWallMillis - nowMillis
+    if (diff < 60_000L) {
+        return RemainingUntilText(
+            longText = "1 dakikadan az süre sonra çalacak",
+            shortText = "< 1 dk",
+        )
+    }
+    val totalMinutes = (diff + 59_999L) / 60_000L
+    val days = totalMinutes / (24L * 60L)
+    val hours = (totalMinutes % (24L * 60L)) / 60L
+    val minutes = totalMinutes % 60L
+
+    val longParts = buildList {
+        if (days > 0L) add("$days gün")
+        if (hours > 0L) add("$hours saat")
+        if (minutes > 0L) add("$minutes dakika")
+    }
+    val shortParts = buildList {
+        if (days > 0L) add("$days gün")
+        if (hours > 0L) add("$hours sa")
+        if (minutes > 0L) add("$minutes dk")
+    }
+    return RemainingUntilText(
+        longText = "${longParts.joinToString(" ")} sonra çalacak",
+        shortText = shortParts.joinToString(" "),
+    )
+}
+
+fun formatAlarmCardSubtitle(
+    context: Context,
+    alarm: AlarmItem,
+    now: ZonedDateTime = ZonedDateTime.now(),
+): String {
+    val repeat = formatRepeatDays(context, alarm.daysOfWeek)
+    if (!alarm.enabled) return repeat
+    val triggerMs = computeNextAlarmTrigger(alarm, now).toInstant().toEpochMilli()
+    val remShort = formatRemainingUntil(triggerMs, now.toInstant().toEpochMilli()).shortText
+    return if (alarm.daysOfWeek.isEmpty()) {
+        "$remShort sonra"
+    } else {
+        "$repeat • $remShort sonra"
+    }
+}
+
 fun formatNextAlarmBanner(
     context: Context,
     alarms: List<AlarmItem>,
@@ -210,14 +269,19 @@ fun formatNextAlarmBanner(
         ?: return context.getString(R.string.alarm_next_none)
 
     val timeText = formatTimeHHmm(next)
+    val nowMs = now.toInstant().toEpochMilli()
+    val triggerMs = next.toInstant().toEpochMilli()
+    val diffMs = triggerMs - nowMs
     val today = now.toLocalDate()
     val nextDate = next.toLocalDate()
     val dayText = when {
+        diffMs >= 24L * 3600_000L -> dayShortTr(next.dayOfWeek.value).upperTr()
         nextDate == today -> "BUGÜN"
         nextDate == today.plusDays(1) -> "YARIN"
         else -> dayShortTr(next.dayOfWeek.value).upperTr()
     }
-    return context.getString(R.string.alarm_next_prefix, "$dayText $timeText")
+    val remShortUpper = formatRemainingUntil(triggerMs, nowMs).shortText.upperTr()
+    return context.getString(R.string.alarm_next_prefix, "$dayText $timeText", remShortUpper)
 }
 
 fun currentDateKey(): String = LocalDate.now().toString()

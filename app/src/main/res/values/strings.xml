@@ -14,7 +14,8 @@
 
     <string name="alarm_title">Alarmlar</string>
     <string name="alarm_next_none">AKTİF ALARM YOK</string>
-    <string name="alarm_next_prefix">SONRAKİ: %1$s</string>
+    <string name="alarm_next_prefix">SONRAKİ: %1$s • %2$s</string>
+    <string name="alarm_toast_scheduled">Alarm %1$s</string>
     <string name="alarm_empty">Henüz alarm yok</string>
     <string name="alarm_add_button">+ Yeni alarm</string>
     <string name="alarm_edit_title">Alarmı düzenle</string>
@@ -68,6 +69,10 @@
     <string name="pomodoro_today_minutes">%1$d dk</string>
     <string name="pomodoro_task_dialog_title">Görev adı</string>
     <string name="pomodoro_task_dialog_hint">Örn. Sunum taslağı</string>
+    <string name="pomodoro_task_clear_desc">Metni temizle</string>
+    <string name="pomodoro_task_delete">Görevi sil</string>
+    <string name="pomodoro_task_delete_confirm_title">Görev silinsin mi?</string>
+    <string name="pomodoro_task_delete_confirm_msg">Şu anki görev notu kalıcı olarak temizlenecek.</string>
     <string name="pomodoro_pause_dialog_title">Odak duraklatıldı</string>
     <string name="pomodoro_pause_dialog_msg">Bildirim ve arama engelleme de duraklatılsın mı?</string>
     <string name="pomodoro_pause_allow">Evet, geçici aç</string>

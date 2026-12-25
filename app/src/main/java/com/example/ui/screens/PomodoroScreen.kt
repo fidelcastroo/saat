@@ -26,8 +26,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -50,6 +50,7 @@ import com.example.ui.components.AggressiveModeBanner
 import com.example.ui.components.PomodoroDurationDialog
 import com.example.ui.components.SaatActionPill
 import com.example.ui.components.SaatCard
+import com.example.ui.components.SaatConfirmDialog
 import com.example.ui.components.SaatHeader
 import com.example.ui.components.SaatPillChip
 import com.example.ui.components.SaatProgressRing
@@ -74,46 +75,9 @@ fun PomodoroScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val liveRemainingMs = remember(state.status, state.remainingMillis, state.targetEndElapsedMillis, state.durationMillis) {
-        mutableLongStateOf(state.remainingMillis)
-    }
     var showTaskDialog by remember { mutableStateOf(false) }
+    var showDeleteTaskConfirm by remember { mutableStateOf(false) }
     var editingDurationMode by remember { mutableStateOf<PomodoroMode?>(null) }
-
-    LaunchedEffect(lifecycleOwner, state.status, state.targetEndElapsedMillis, state.targetEndWallMillis, state.remainingMillis) {
-        if (state.status != RunStatus.RUNNING) {
-            liveRemainingMs.longValue = state.remainingMillis
-            return@LaunchedEffect
-        }
-        val boot = currentBootCount(context)
-        var lastMidnightCheckMs = 0L
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                withFrameNanos {
-                    val nowElapsed = SystemClock.elapsedRealtime()
-                    val nowWall = System.currentTimeMillis()
-                    liveRemainingMs.longValue = resolveRemainingMillis(
-                        remainingWhenPaused = state.remainingMillis,
-                        targetEndElapsedMillis = state.targetEndElapsedMillis,
-                        targetEndWallMillis = state.targetEndWallMillis,
-                        savedBootCount = state.bootCount,
-                        nowElapsedMillis = nowElapsed,
-                        nowWallMillis = nowWall,
-                        currentBootCount = boot,
-                    )
-                    if (nowElapsed - lastMidnightCheckMs > 30_000L) {
-                        lastMidnightCheckMs = nowElapsed
-                        onMidnightCheck()
-                    }
-                }
-            }
-        }
-    }
-
-    val total = state.durationMillis.coerceAtLeast(1L)
-    val displaySecond by remember {
-        derivedStateOf { (liveRemainingMs.longValue.coerceAtLeast(0L) + 999L) / 1000L }
-    }
     val primaryLabel = when (state.status) {
         RunStatus.IDLE -> stringResource(R.string.pomodoro_start)
         RunStatus.RUNNING -> stringResource(R.string.pomodoro_pause)
@@ -177,34 +141,14 @@ fun PomodoroScreen(
 
             Spacer(modifier = Modifier.height(34.dp))
 
-            SaatProgressRing(
-                progressProvider = {
-                    (liveRemainingMs.longValue.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                },
-                size = ringSize,
-                strokeWidth = 8.dp,
-                animating = state.status == RunStatus.RUNNING,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(ringSize / 2))
-                    .combinedClickable(
-                        onClick = { editingDurationMode = state.mode },
-                    )
-                    .testTag("pomodoro_ring_duration"),
-            ) {
-                Text(
-                    text = formatMmSs(displaySecond * 1000L),
-                    style = MaterialTheme.typography.displayMedium.copy(
-                        fontSize = if (displaySecond >= 3600L) 46.sp else 62.sp,
-                    ),
-                    color = SaatCream,
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = stringResource(R.string.pomodoro_session_progress, state.sessionIndex),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                    color = SaatMuted,
-                )
-            }
+            PomodoroRingAndDigits(
+                state = state,
+                ringSize = ringSize,
+                onRingClick = { editingDurationMode = state.mode },
+                onMidnightCheck = onMidnightCheck,
+                context = context,
+                lifecycleOwner = lifecycleOwner,
+            )
 
             Spacer(modifier = Modifier.height(34.dp))
 
@@ -245,7 +189,14 @@ fun PomodoroScreen(
             SaatCard(
                 modifier = Modifier
                     .clip(RoundedCornerShape(22.dp))
-                    .clickable { showTaskDialog = true }
+                    .combinedClickable(
+                        onClick = { showTaskDialog = true },
+                        onLongClick = {
+                            if (state.taskName.isNotBlank()) {
+                                showDeleteTaskConfirm = true
+                            }
+                        },
+                    )
                     .testTag("pomodoro_task_card"),
             ) {
                 Row(
@@ -316,11 +267,36 @@ fun PomodoroScreen(
             title = stringResource(R.string.pomodoro_task_dialog_title),
             initialValue = state.taskName,
             placeholder = stringResource(R.string.pomodoro_task_dialog_hint),
+            showClearButton = true,
+            deleteButtonLabel = if (state.taskName.isNotBlank()) stringResource(R.string.pomodoro_task_delete) else null,
+            onDelete = if (state.taskName.isNotBlank()) {
+                {
+                    onUpdateTask("")
+                    showTaskDialog = false
+                }
+            } else {
+                null
+            },
             onConfirm = {
                 onUpdateTask(it)
                 showTaskDialog = false
             },
             onDismiss = { showTaskDialog = false },
+        )
+    }
+
+    if (showDeleteTaskConfirm) {
+        SaatConfirmDialog(
+            title = stringResource(R.string.pomodoro_task_delete_confirm_title),
+            message = stringResource(R.string.pomodoro_task_delete_confirm_msg),
+            confirmLabel = stringResource(R.string.alarm_delete),
+            dismissLabel = stringResource(R.string.alarm_cancel),
+            destructive = true,
+            onConfirm = {
+                onUpdateTask("")
+                showDeleteTaskConfirm = false
+            },
+            onDismiss = { showDeleteTaskConfirm = false },
         )
     }
 
@@ -339,6 +315,88 @@ fun PomodoroScreen(
                 editingDurationMode = null
             },
             onDismiss = { editingDurationMode = null },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PomodoroRingAndDigits(
+    state: PomodoroState,
+    ringSize: Dp,
+    onRingClick: () -> Unit,
+    onMidnightCheck: () -> Unit,
+    context: android.content.Context,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+) {
+    // Single stable MutableLongState instance across Composable lifetime so derivedStateOf never detaches.
+    val liveRemainingMs = remember { mutableLongStateOf(state.remainingMillis) }
+
+    LaunchedEffect(
+        lifecycleOwner,
+        state.status,
+        state.targetEndElapsedMillis,
+        state.targetEndWallMillis,
+        state.remainingMillis,
+        state.durationMillis,
+    ) {
+        if (state.status != RunStatus.RUNNING) {
+            liveRemainingMs.longValue = state.remainingMillis
+            return@LaunchedEffect
+        }
+        val boot = currentBootCount(context)
+        var lastMidnightCheckMs = 0L
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val nowWall = System.currentTimeMillis()
+                liveRemainingMs.longValue = resolveRemainingMillis(
+                    remainingWhenPaused = state.remainingMillis,
+                    targetEndElapsedMillis = state.targetEndElapsedMillis,
+                    targetEndWallMillis = state.targetEndWallMillis,
+                    savedBootCount = state.bootCount,
+                    nowElapsedMillis = nowElapsed,
+                    nowWallMillis = nowWall,
+                    currentBootCount = boot,
+                )
+                if (nowElapsed - lastMidnightCheckMs > 30_000L) {
+                    lastMidnightCheckMs = nowElapsed
+                    onMidnightCheck()
+                }
+                delay(33L)
+            }
+        }
+    }
+
+    val total = state.durationMillis.coerceAtLeast(1L)
+    val displaySecond by remember {
+        derivedStateOf { (liveRemainingMs.longValue.coerceAtLeast(0L) + 999L) / 1000L }
+    }
+
+    SaatProgressRing(
+        progressProvider = {
+            (liveRemainingMs.longValue.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        },
+        size = ringSize,
+        strokeWidth = 8.dp,
+        animating = state.status == RunStatus.RUNNING,
+        modifier = Modifier
+            .clip(RoundedCornerShape(ringSize / 2))
+            .combinedClickable(onClick = onRingClick)
+            .testTag("pomodoro_ring_duration"),
+    ) {
+        Text(
+            text = formatMmSs(displaySecond * 1000L),
+            style = MaterialTheme.typography.displayMedium.copy(
+                fontSize = if (displaySecond >= 3600L) 46.sp else 62.sp,
+            ),
+            color = SaatCream,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.pomodoro_session_progress, state.sessionIndex),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            color = SaatMuted,
         )
     }
 }

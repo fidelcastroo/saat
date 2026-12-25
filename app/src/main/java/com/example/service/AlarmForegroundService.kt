@@ -17,9 +17,11 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.FullScreenAlarmActivity
 import com.example.R
@@ -43,32 +45,48 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AlarmForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var repository: SaatRepository
 
+    private var serviceWakeLock: PowerManager.WakeLock? = null
+    private val playerLock = Any()
     private var mediaPlayer: MediaPlayer? = null
+    private var playbackJob: Job? = null
+    private var playbackCancelFlag: AtomicBoolean? = null
     private var fallbackToneJob: Job? = null
     private var vibrator: Vibrator? = null
     private var audioFocusRequest: AudioFocusRequest? = null
-    private var isPlaying = false
+    private var activeRingId: String? = null
+    private var latestStartId: Int = 0
 
     override fun onCreate() {
         super.onCreate()
         repository = SaatRepository(this)
         ensureNotificationChannel(this)
+        Log.i(TAG, "Service onCreate")
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Android 17 (targetSdk = 37) rule: always call startForeground() first before
-        // any audio/volume/vibration work to avoid ForegroundServiceDidNotStartInTimeException.
+        latestStartId = startId
+        // Seamless WakeLock handoff: acquire service lock FIRST, then release receiver handoff lock.
+        acquireServiceWakeLock()
+        releaseHandoffWakeLock()
+
+        // Android 17 (targetSdk = 37) rule: ALWAYS call startForeground() first before
+        // any DND/audio/volume/vibration work.
         val currentQueue = SyncPrefs.getActiveRings(this)
         val previewEntry = intent?.let(::extractEntryOrNull) ?: currentQueue.firstOrNull()
         startForegroundCompat(buildNotification(previewEntry))
+        Log.i(TAG, "onStartCommand action=${intent?.action} startId=$startId queueSize=${currentQueue.size}")
 
         when (intent?.action) {
             ACTION_TRIGGER -> {
@@ -107,6 +125,33 @@ class AlarmForegroundService : Service() {
         return START_STICKY
     }
 
+    private fun acquireServiceWakeLock() {
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        synchronized(wakeLockMonitor) {
+            if (serviceWakeLock == null) {
+                serviceWakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "saat:alarm_service_wakelock",
+                ).apply { setReferenceCounted(false) }
+            }
+            if (serviceWakeLock?.isHeld != true) {
+                runCatching { serviceWakeLock?.acquire(MAX_SERVICE_WAKELOCK_MS) }
+                Log.i(TAG, "serviceWakeLock acquired")
+            }
+        }
+    }
+
+    private fun releaseServiceWakeLock() {
+        synchronized(wakeLockMonitor) {
+            runCatching {
+                if (serviceWakeLock?.isHeld == true) {
+                    serviceWakeLock?.release()
+                    Log.i(TAG, "serviceWakeLock released")
+                }
+            }
+        }
+    }
+
     private fun extractEntryOrNull(intent: Intent): RingQueueEntry? {
         val ringId = intent.getStringExtra(EXTRA_RING_ID) ?: return null
         val kindName = intent.getStringExtra(EXTRA_KIND) ?: return null
@@ -130,11 +175,17 @@ class AlarmForegroundService : Service() {
         SyncPrefs.setActiveRings(this, existing)
         _activeRings.value = existing
 
-        if (wasEmpty && FocusGuard.isFocusBlockActive(this)) {
-            // Keep focusBlockActive intact so incoming calls remain blocked while ringing.
-            FocusGuard.allowAlarmsTemporarily(this)
-        }
+        // Run FocusGuard.allowAlarmsTemporarily AFTER startForeground() and BEFORE MediaPlayer.start().
+        // Wrapped in try/catch so revoked DND permission never aborts alarm playback.
         if (wasEmpty) {
+            try {
+                if (FocusGuard.isFocusBlockActive(this)) {
+                    FocusGuard.allowAlarmsTemporarily(this)
+                    Log.i(TAG, "FocusGuard.allowAlarmsTemporarily applied for ringId=${entry.ringId}")
+                }
+            } catch (err: Throwable) {
+                Log.w(TAG, "FocusGuard.allowAlarmsTemporarily failed (continuing alarm): ${err.message}")
+            }
             saveAndBoostAlarmVolume()
         }
 
@@ -153,6 +204,7 @@ class AlarmForegroundService : Service() {
             queue.removeFirstOrNull()
         }
 
+        Log.i(TAG, "dismissRing ringId=$ringId removed=${removed?.ringId} remaining=${queue.size}")
         refreshQueueState(queue)
 
         if (removed != null) {
@@ -269,6 +321,8 @@ class AlarmForegroundService : Service() {
             }
             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
             am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+        }.onFailure {
+            Log.w(TAG, "AudioHardening: setStreamVolume ignored/failed: ${it.message}")
         }
     }
 
@@ -283,47 +337,143 @@ class AlarmForegroundService : Service() {
     }
 
     private fun startAlarmPlaybackIfNeeded(entry: RingQueueEntry) {
-        if (isPlaying) return
-        isPlaying = true
+        if (activeRingId == entry.ringId && (mediaPlayer != null || fallbackToneJob?.isActive == true || playbackJob?.isActive == true)) {
+            return
+        }
+        cancelCurrentPlaybackJobAndPlayers()
+        activeRingId = entry.ringId
         requestAudioFocusBestEffort()
         startVibration()
 
+        // Direct Boot: never stall waiting for CE ringtone URIs when device is locked.
+        if (!SyncPrefs.isUserUnlocked(this)) {
+            Log.i(TAG, "Direct Boot locked state: falling back immediately to built-in tone for ringId=${entry.ringId}")
+            startFallbackToneLoop(entry.ringId)
+            return
+        }
+
+        val cancelFlag = AtomicBoolean(false)
+        playbackCancelFlag = cancelFlag
+        val targetRingId = entry.ringId
         val candidates = buildList {
             if (entry.soundUri.isNotBlank()) add(Uri.parse(entry.soundUri))
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)?.let(::add)
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)?.let(::add)
         }.distinct()
 
-        for (uri in candidates) {
-            if (tryStartMediaPlayer(uri)) return
+        playbackJob = scope.launch(Dispatchers.IO) {
+            var started = false
+            for (uri in candidates) {
+                if (cancelFlag.get() || !isRingStillActive(targetRingId)) {
+                    Log.i(TAG, "Playback cancelled before trying uri=$uri ringId=$targetRingId")
+                    return@launch
+                }
+                if (tryPrepareAndStartWithTimeout(uri, targetRingId, cancelFlag)) {
+                    started = true
+                    break
+                }
+            }
+            if (!started && !cancelFlag.get() && isRingStillActive(targetRingId)) {
+                Log.w(TAG, "All MediaPlayer candidates failed/timed out; starting fallback tone for ringId=$targetRingId")
+                withContext(Dispatchers.Main.immediate) {
+                    if (!cancelFlag.get() && isRingStillActive(targetRingId)) {
+                        startFallbackToneLoop(targetRingId)
+                    }
+                }
+            }
         }
-        startFallbackToneLoop()
     }
 
-    private fun tryStartMediaPlayer(uri: Uri): Boolean = runCatching {
-        stopMediaPlayerOnly()
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ALARM)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-        val player = MediaPlayer().apply {
-            setAudioAttributes(attrs)
-            setDataSource(this@AlarmForegroundService, uri)
-            isLooping = true
-            setVolume(1f, 1f)
-            prepare()
+    private fun isRingStillActive(ringId: String): Boolean =
+        SyncPrefs.getActiveRings(this).any { it.ringId == ringId }
+
+    private fun tryPrepareAndStartWithTimeout(
+        uri: Uri,
+        ringId: String,
+        outerCancelFlag: AtomicBoolean,
+    ): Boolean {
+        val attemptCancelled = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        val preparedOk = AtomicBoolean(false)
+        val candidatePlayer = MediaPlayer()
+
+        val prepareThread = Thread {
+            try {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                candidatePlayer.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+                candidatePlayer.setAudioAttributes(attrs)
+                candidatePlayer.setDataSource(this@AlarmForegroundService, uri)
+                candidatePlayer.isLooping = true
+                candidatePlayer.setVolume(1f, 1f)
+                candidatePlayer.prepare()
+                if (!attemptCancelled.get() && !outerCancelFlag.get() && isRingStillActive(ringId)) {
+                    preparedOk.set(true)
+                } else {
+                    safeReleasePlayer(candidatePlayer)
+                }
+            } catch (err: Throwable) {
+                Log.w(TAG, "MediaPlayer prepare failed for uri=$uri: ${err.message}")
+                safeReleasePlayer(candidatePlayer)
+            } finally {
+                latch.countDown()
+            }
+        }.apply {
+            name = "saat-mp-prepare"
+            isDaemon = true
             start()
         }
-        mediaPlayer = player
-        true
-    }.getOrDefault(false)
 
-    private fun startFallbackToneLoop() {
+        val finishedInTime = runCatching {
+            latch.await(PREPARE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+
+        if (!finishedInTime || !preparedOk.get() || outerCancelFlag.get() || !isRingStillActive(ringId)) {
+            attemptCancelled.set(true)
+            prepareThread.interrupt()
+            if (!finishedInTime) {
+                Log.w(TAG, "MediaPlayer prepare TIMED OUT (${PREPARE_TIMEOUT_MS}ms) for uri=$uri")
+            }
+            // If prepareThread already finished and didn't release yet, release safely here.
+            if (preparedOk.get()) {
+                safeReleasePlayer(candidatePlayer)
+            }
+            return false
+        }
+
+        synchronized(playerLock) {
+            if (outerCancelFlag.get() || !isRingStillActive(ringId)) {
+                safeReleasePlayer(candidatePlayer)
+                return false
+            }
+            stopMediaPlayerLocked()
+            return try {
+                candidatePlayer.start()
+                mediaPlayer = candidatePlayer
+                Log.i(TAG, "MediaPlayer started successfully for uri=$uri ringId=$ringId")
+                true
+            } catch (err: Throwable) {
+                Log.e(TAG, "MediaPlayer start failed for uri=$uri: ${err.message}")
+                safeReleasePlayer(candidatePlayer)
+                false
+            }
+        }
+    }
+
+    private fun safeReleasePlayer(player: MediaPlayer) {
+        runCatching { player.stop() }
+        runCatching { player.reset() }
+        runCatching { player.release() }
+    }
+
+    private fun startFallbackToneLoop(ringId: String) {
         fallbackToneJob?.cancel()
         fallbackToneJob = scope.launch(Dispatchers.IO) {
             val toneGen = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
             try {
-                while (isActive) {
+                while (isActive && isRingStillActive(ringId)) {
                     runCatching { toneGen?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 650) }
                     delay(900L)
                 }
@@ -346,8 +496,9 @@ class AlarmForegroundService : Service() {
                 .setOnAudioFocusChangeListener { /* Never stop alarm on focus loss. */ }
                 .build()
             audioFocusRequest = req
-            // Even if AUDIOFOCUS_REQUEST_FAILED is returned, ringtone playback proceeds.
-            am.requestAudioFocus(req)
+            // Android 17 AudioHardening: proceed with playback even if AUDIOFOCUS_REQUEST_FAILED.
+            val result = am.requestAudioFocus(req)
+            Log.i(TAG, "AudioHardening: requestAudioFocus result=$result")
         }
     }
 
@@ -379,21 +530,26 @@ class AlarmForegroundService : Service() {
         }
     }
 
-    private fun stopMediaPlayerOnly() {
-        runCatching {
-            mediaPlayer?.stop()
-        }
-        runCatching {
-            mediaPlayer?.release()
-        }
+    private fun stopMediaPlayerLocked() {
+        mediaPlayer?.let(::safeReleasePlayer)
         mediaPlayer = null
     }
 
-    private fun stopAllPlayback() {
-        isPlaying = false
+    private fun cancelCurrentPlaybackJobAndPlayers() {
+        playbackCancelFlag?.set(true)
+        playbackCancelFlag = null
+        playbackJob?.cancel()
+        playbackJob = null
         fallbackToneJob?.cancel()
         fallbackToneJob = null
-        stopMediaPlayerOnly()
+        synchronized(playerLock) {
+            stopMediaPlayerLocked()
+        }
+    }
+
+    private fun stopAllPlayback() {
+        activeRingId = null
+        cancelCurrentPlaybackJobAndPlayers()
         runCatching { vibrator?.cancel() }
         vibrator = null
         abandonAudioFocus()
@@ -401,12 +557,22 @@ class AlarmForegroundService : Service() {
     }
 
     private fun stopAllAndSelf() {
-        stopAllPlayback()
-        // If focusBlockActive is still true (e.g. a normal alarm rang during Pomodoro focus),
-        // return to full focus silence without turning off call blocking!
-        FocusGuard.restoreFocusSilenceIfNeeded(this)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (SyncPrefs.getActiveRings(this).isNotEmpty()) {
+            Log.i(TAG, "stopAllAndSelf aborted: activeRings no longer empty")
+            return
+        }
+        try {
+            stopAllPlayback()
+            // If focusBlockActive is still true (e.g. a normal alarm rang during Pomodoro focus),
+            // return to full focus silence without turning off call blocking!
+            FocusGuard.restoreFocusSilenceIfNeeded(this)
+        } finally {
+            releaseServiceWakeLock()
+            releaseHandoffWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            val stopped = stopSelfResult(latestStartId)
+            Log.i(TAG, "stopSelfResult($latestStartId)=$stopped")
+        }
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -439,7 +605,12 @@ class AlarmForegroundService : Service() {
 
         val title = entry?.title?.ifBlank { getString(R.string.ring_alarm_default) }
             ?: getString(R.string.ring_alarm_default)
-        val subtitle = entry?.subtitle.orEmpty()
+        val rawSubtitle = entry?.subtitle.orEmpty()
+        val subtitle = when {
+            rawSubtitle.isNotBlank() && rawSubtitle != title -> rawSubtitle
+            entry?.kind == RingKind.POMODORO_FOCUS -> getString(R.string.ring_pomodoro_focus_done)
+            else -> ""
+        }
 
         val dismissIntent = Intent(this, AlarmForegroundService::class.java).apply {
             action = ACTION_DISMISS
@@ -489,6 +660,13 @@ class AlarmForegroundService : Service() {
     }
 
     private fun launchFullScreenActivity() {
+        val nm = getSystemService(NotificationManager::class.java)
+        val canFullScreen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            nm?.canUseFullScreenIntent() == true
+        } else {
+            true
+        }
+        Log.i(TAG, "launchFullScreenActivity canUseFullScreenIntent=$canFullScreen")
         runCatching {
             val intent = Intent(this, FullScreenAlarmActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -498,14 +676,24 @@ class AlarmForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        stopAllPlayback()
-        scope.cancel()
+        try {
+            stopAllPlayback()
+        } finally {
+            releaseServiceWakeLock()
+            releaseHandoffWakeLock()
+            scope.cancel()
+        }
         super.onDestroy()
     }
 
     companion object {
-        const val CHANNEL_ID = "saat_alarm_channel"
+        private const val TAG = "AlarmRing"
+        private const val LEGACY_CHANNEL_ID = "saat_alarm_channel"
+        const val CHANNEL_ID = "saat_alarm_channel_v2"
         const val NOTIFICATION_ID = 4201
+        private const val HANDOFF_WAKELOCK_MS = 60_000L
+        private const val MAX_SERVICE_WAKELOCK_MS = 10 * 60_000L
+        private const val PREPARE_TIMEOUT_MS = 2_500L
 
         const val ACTION_TRIGGER = "com.example.action.TRIGGER_RING"
         const val ACTION_DISMISS = "com.example.action.DISMISS_RING"
@@ -519,6 +707,9 @@ class AlarmForegroundService : Service() {
         const val EXTRA_SOUND_URI = AlarmScheduler.EXTRA_SOUND_URI
         const val EXTRA_ALARM_ID = AlarmScheduler.EXTRA_ALARM_ID
 
+        private val wakeLockMonitor = Any()
+        private var handoffWakeLock: PowerManager.WakeLock? = null
+
         private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         private val _activeRings = MutableStateFlow<List<RingQueueEntry>>(emptyList())
@@ -527,10 +718,39 @@ class AlarmForegroundService : Service() {
         private val _stateRevision = MutableStateFlow(0L)
         val stateRevisionFlow: StateFlow<Long> = _stateRevision.asStateFlow()
 
+        fun acquireHandoffWakeLock(context: Context) {
+            val pm = context.applicationContext.getSystemService(PowerManager::class.java) ?: return
+            synchronized(wakeLockMonitor) {
+                if (handoffWakeLock == null) {
+                    handoffWakeLock = pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "saat:alarm_handoff_wakelock",
+                    ).apply { setReferenceCounted(false) }
+                }
+                runCatching { handoffWakeLock?.acquire(HANDOFF_WAKELOCK_MS) }
+                Log.i(TAG, "handoffWakeLock acquired (${HANDOFF_WAKELOCK_MS}ms)")
+            }
+        }
+
+        fun releaseHandoffWakeLock() {
+            synchronized(wakeLockMonitor) {
+                runCatching {
+                    if (handoffWakeLock?.isHeld == true) {
+                        handoffWakeLock?.release()
+                        Log.i(TAG, "handoffWakeLock released")
+                    }
+                }
+            }
+        }
+
         fun ensureNotificationChannel(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            val existing = nm.getNotificationChannel(CHANNEL_ID)
-            if (existing != null) return
+            runCatching {
+                if (nm.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
+                    nm.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+                }
+            }
+            if (nm.getNotificationChannel(CHANNEL_ID) != null) return
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 context.getString(R.string.notif_channel_alarm),
@@ -538,8 +758,9 @@ class AlarmForegroundService : Service() {
             ).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setBypassDnd(true)
+                // Single audio source: keep channel silent so MediaPlayer never double-rings.
                 setSound(null, null)
-                enableVibration(false)
+                enableVibration(true)
             }
             nm.createNotificationChannel(channel)
         }

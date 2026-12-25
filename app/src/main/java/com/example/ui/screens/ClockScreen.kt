@@ -25,9 +25,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -78,18 +78,6 @@ fun ClockScreen(
     val nowWallMillis = remember { mutableLongStateOf(System.currentTimeMillis()) }
     var editingSlotIndex by remember { mutableStateOf<Int?>(null) }
 
-    // Drive smooth 120 Hz analog sweep ONLY while lifecycle is STARTED.
-    // Because nowWallMillis is read inside onDrawBehind, only the draw phase reruns per frame.
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                withFrameNanos {
-                    nowWallMillis.longValue = System.currentTimeMillis()
-                }
-            }
-        }
-    }
-
     // Recompose text labels & world clock cards ONLY once per minute.
     val currentMinuteEpoch by remember {
         derivedStateOf { nowWallMillis.longValue / 60_000L }
@@ -123,7 +111,8 @@ fun ClockScreen(
             Spacer(modifier = Modifier.height(20.dp))
 
             MinimalAnalogClock(
-                nowWallMillisProvider = { nowWallMillis.longValue },
+                nowWallMillis = nowWallMillis,
+                lifecycleOwner = lifecycleOwner,
                 zoneId = zoneId,
                 size = dialSize,
             )
@@ -193,10 +182,23 @@ fun ClockScreen(
 
 @Composable
 private fun MinimalAnalogClock(
-    nowWallMillisProvider: () -> Long,
+    nowWallMillis: androidx.compose.runtime.MutableLongState,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
     zoneId: ZoneId,
     size: Dp,
 ) {
+    // Drive smooth sweep using delay(16L) instead of withFrameNanos so Animator scale 0x never freezes hands.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                nowWallMillis.longValue = System.currentTimeMillis()
+                delay(16L)
+            }
+        }
+    }
+
+    val nowWallMillisProvider: () -> Long = { nowWallMillis.longValue }
+
     Box(
         modifier = Modifier
             .size(size)

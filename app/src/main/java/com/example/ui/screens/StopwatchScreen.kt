@@ -19,8 +19,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -52,23 +52,6 @@ fun StopwatchScreen(
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    val liveElapsedMs = remember(state.status, state.accumulatedMillis, state.runStartElapsedMillis) {
-        mutableLongStateOf(elapsedProvider())
-    }
-
-    LaunchedEffect(lifecycleOwner, state.status, state.runStartElapsedMillis, state.accumulatedMillis) {
-        if (state.status != RunStatus.RUNNING) {
-            liveElapsedMs.longValue = elapsedProvider()
-            return@LaunchedEffect
-        }
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                withFrameNanos {
-                    liveElapsedMs.longValue = elapsedProvider()
-                }
-            }
-        }
-    }
 
     val secondaryLabel = when (state.status) {
         RunStatus.RUNNING -> stringResource(R.string.stopwatch_lap)
@@ -101,22 +84,12 @@ fun StopwatchScreen(
 
             Spacer(modifier = Modifier.height(34.dp))
 
-            SaatProgressRing(
-                progressProvider = {
-                    ((liveElapsedMs.longValue % 60_000L).toFloat() / 60_000f).coerceIn(0f, 1f)
-                },
-                size = ringSize,
-                strokeWidth = 8.dp,
-                animating = state.status == RunStatus.RUNNING,
-            ) {
-                StopwatchDigitsReadout(elapsedMillisProvider = { liveElapsedMs.longValue })
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = stringResource(R.string.stopwatch_total_label),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                    color = SaatMuted,
-                )
-            }
+            StopwatchRingAndDigits(
+                state = state,
+                ringSize = ringSize,
+                elapsedProvider = elapsedProvider,
+                lifecycleOwner = lifecycleOwner,
+            )
 
             Spacer(modifier = Modifier.height(34.dp))
 
@@ -179,12 +152,58 @@ fun StopwatchScreen(
 }
 
 /**
- * Isolated composable so centisecond updates never recompose buttons, header, or lap cards.
+ * Isolated composable holding a single stable MutableLongState across its lifetime so
+ * centisecond updates never recompose buttons/header/lap cards and derivedStateOf never detaches.
  */
 @Composable
-private fun StopwatchDigitsReadout(elapsedMillisProvider: () -> Long) {
-    val centiTick by remember {
-        derivedStateOf { elapsedMillisProvider().coerceAtLeast(0L) / 10L }
+private fun StopwatchRingAndDigits(
+    state: StopwatchState,
+    ringSize: Dp,
+    elapsedProvider: () -> Long,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+) {
+    val liveElapsedMs = remember { mutableLongStateOf(elapsedProvider()) }
+
+    LaunchedEffect(
+        lifecycleOwner,
+        state.status,
+        state.runStartElapsedMillis,
+        state.accumulatedMillis,
+    ) {
+        if (state.status != RunStatus.RUNNING) {
+            liveElapsedMs.longValue = elapsedProvider()
+            return@LaunchedEffect
+        }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                liveElapsedMs.longValue = elapsedProvider()
+                delay(16L)
+            }
+        }
+    }
+
+    SaatProgressRing(
+        progressProvider = {
+            ((liveElapsedMs.longValue % 60_000L).toFloat() / 60_000f).coerceIn(0f, 1f)
+        },
+        size = ringSize,
+        strokeWidth = 8.dp,
+        animating = state.status == RunStatus.RUNNING,
+    ) {
+        StopwatchDigitsReadout(liveElapsedMs = liveElapsedMs)
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.stopwatch_total_label),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            color = SaatMuted,
+        )
+    }
+}
+
+@Composable
+private fun StopwatchDigitsReadout(liveElapsedMs: androidx.compose.runtime.MutableLongState) {
+    val centiTick by remember(liveElapsedMs) {
+        derivedStateOf { liveElapsedMs.longValue.coerceAtLeast(0L) / 10L }
     }
     val millis = centiTick * 10L
     val (mainDigits, subCentis) = formatStopwatchParts(millis)

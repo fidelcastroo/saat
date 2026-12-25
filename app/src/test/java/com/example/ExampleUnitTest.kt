@@ -1,16 +1,44 @@
 package com.example
 
-import org.junit.Assert.*
+import com.example.system.formatRemainingUntil
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Example local unit test, which will execute on the development machine (host).
- *
- * See [testing documentation](http://d.android.com/tools/testing).
+ * Local unit tests for pure time and alarm formatting logic.
  */
 class ExampleUnitTest {
-  @Test
-  fun addition_isCorrect() {
-    assertEquals(4, 2 + 2)
-  }
+    @Test
+    fun formatRemainingUntil_underOneMinute() {
+        val now = 1_000_000L
+        val res = formatRemainingUntil(now + 45_000L, now)
+        assertEquals("< 1 dk", res.shortText)
+        assertEquals("1 dakikadan az süre sonra çalacak", res.longText)
+    }
+
+    @Test
+    fun formatRemainingUntil_roundsUpAtOrAboveSixtySeconds() {
+        val now = 1_000_000L
+        val res = formatRemainingUntil(now + 61_000L, now)
+        assertEquals("2 dk", res.shortText)
+        assertEquals("2 dakika sonra çalacak", res.longText)
+    }
+
+    @Test
+    fun formatRemainingUntil_hoursAndMinutes() {
+        val now = 1_000_000L
+        val diff = (3L * 3600L + 5L * 60L) * 1000L
+        val res = formatRemainingUntil(now + diff, now)
+        assertEquals("3 sa 5 dk", res.shortText)
+        assertEquals("3 saat 5 dakika sonra çalacak", res.longText)
+    }
+
+    @Test
+    fun formatRemainingUntil_includesDaysWhenOver24Hours() {
+        val now = 1_000_000L
+        val diff = ((2L * 24L + 4L) * 3600L + 15L * 60L) * 1000L
+        val res = formatRemainingUntil(now + diff, now)
+        assertEquals("2 gün 4 sa 15 dk", res.shortText)
+        assertEquals("2 gün 4 saat 15 dakika sonra çalacak", res.longText)
+    }
 }

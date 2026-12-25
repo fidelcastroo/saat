@@ -103,16 +103,23 @@ class FullScreenAlarmActivity : ComponentActivity() {
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(modifier = Modifier.height(16.dp))
+                            val resolvedTitle = current.title.ifBlank { getString(R.string.ring_alarm_default) }
+                            val resolvedSubtitle = current.subtitle.takeIf { it.isNotBlank() && it != resolvedTitle }
+                                ?: if (current.kind == RingKind.POMODORO_FOCUS && resolvedTitle != getString(R.string.ring_pomodoro_focus_done)) {
+                                    getString(R.string.ring_pomodoro_focus_done)
+                                } else {
+                                    ""
+                                }
                             Text(
-                                text = current.title.ifBlank { getString(R.string.ring_alarm_default) },
+                                text = resolvedTitle,
                                 style = MaterialTheme.typography.headlineLarge,
                                 color = SaatCream,
                                 textAlign = TextAlign.Center,
                             )
-                            if (current.subtitle.isNotBlank()) {
+                            if (resolvedSubtitle.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = current.subtitle,
+                                    text = resolvedSubtitle,
                                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp),
                                     color = SaatMuted,
                                     textAlign = TextAlign.Center,

@@ -24,8 +24,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -75,39 +75,8 @@ fun TimerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val liveRemainingMs = remember(state.status, state.remainingMillis, state.targetEndElapsedMillis, state.selectedDurationMillis) {
-        mutableLongStateOf(state.remainingMillis)
-    }
     var showCustomDialog by remember { mutableStateOf(false) }
     var showSoundPicker by remember { mutableStateOf(false) }
-
-    LaunchedEffect(lifecycleOwner, state.status, state.targetEndElapsedMillis, state.targetEndWallMillis, state.remainingMillis) {
-        if (state.status != RunStatus.RUNNING) {
-            liveRemainingMs.longValue = state.remainingMillis
-            return@LaunchedEffect
-        }
-        val boot = currentBootCount(context)
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                withFrameNanos {
-                    liveRemainingMs.longValue = resolveRemainingMillis(
-                        remainingWhenPaused = state.remainingMillis,
-                        targetEndElapsedMillis = state.targetEndElapsedMillis,
-                        targetEndWallMillis = state.targetEndWallMillis,
-                        savedBootCount = state.bootCount,
-                        nowElapsedMillis = SystemClock.elapsedRealtime(),
-                        nowWallMillis = System.currentTimeMillis(),
-                        currentBootCount = boot,
-                    )
-                }
-            }
-        }
-    }
-
-    val total = state.selectedDurationMillis.coerceAtLeast(1L)
-    val displaySecond by remember {
-        derivedStateOf { (liveRemainingMs.longValue.coerceAtLeast(0L) + 999L) / 1000L }
-    }
 
     val presets = remember {
         listOf(
@@ -181,37 +150,14 @@ fun TimerScreen(
 
             Spacer(modifier = Modifier.height(34.dp))
 
-            SaatProgressRing(
-                progressProvider = {
-                    if (state.selectedDurationMillis <= 0L) 0f
-                    else (liveRemainingMs.longValue.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                },
-                size = ringSize,
-                strokeWidth = 8.dp,
-                animating = state.status == RunStatus.RUNNING,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(ringSize / 2))
-                    .clickable(enabled = state.status != RunStatus.RUNNING) {
-                        showCustomDialog = true
-                    }
-                    .testTag("timer_ring_custom"),
-            ) {
-                Text(
-                    text = formatMmSs(displaySecond * 1000L),
-                    style = MaterialTheme.typography.displayMedium.copy(
-                        fontSize = if (displaySecond >= 3600L) 46.sp else 62.sp,
-                    ),
-                    color = SaatCream,
-                )
-                if (ringSubtitle.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = ringSubtitle,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        color = SaatMuted,
-                    )
-                }
-            }
+            TimerRingAndDigits(
+                state = state,
+                ringSize = ringSize,
+                ringSubtitle = ringSubtitle,
+                onRingClick = { showCustomDialog = true },
+                context = context,
+                lifecycleOwner = lifecycleOwner,
+            )
 
             Spacer(modifier = Modifier.height(34.dp))
 
@@ -291,5 +237,82 @@ fun TimerScreen(
             onSelect = onSelectSound,
             onDismiss = { showSoundPicker = false },
         )
+    }
+}
+
+@Composable
+private fun TimerRingAndDigits(
+    state: TimerState,
+    ringSize: Dp,
+    ringSubtitle: String,
+    onRingClick: () -> Unit,
+    context: android.content.Context,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+) {
+    // Single stable MutableLongState instance across Composable lifetime so derivedStateOf never detaches.
+    val liveRemainingMs = remember { mutableLongStateOf(state.remainingMillis) }
+
+    LaunchedEffect(
+        lifecycleOwner,
+        state.status,
+        state.targetEndElapsedMillis,
+        state.targetEndWallMillis,
+        state.remainingMillis,
+        state.selectedDurationMillis,
+    ) {
+        if (state.status != RunStatus.RUNNING) {
+            liveRemainingMs.longValue = state.remainingMillis
+            return@LaunchedEffect
+        }
+        val boot = currentBootCount(context)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                liveRemainingMs.longValue = resolveRemainingMillis(
+                    remainingWhenPaused = state.remainingMillis,
+                    targetEndElapsedMillis = state.targetEndElapsedMillis,
+                    targetEndWallMillis = state.targetEndWallMillis,
+                    savedBootCount = state.bootCount,
+                    nowElapsedMillis = SystemClock.elapsedRealtime(),
+                    nowWallMillis = System.currentTimeMillis(),
+                    currentBootCount = boot,
+                )
+                delay(33L)
+            }
+        }
+    }
+
+    val total = state.selectedDurationMillis.coerceAtLeast(1L)
+    val displaySecond by remember {
+        derivedStateOf { (liveRemainingMs.longValue.coerceAtLeast(0L) + 999L) / 1000L }
+    }
+
+    SaatProgressRing(
+        progressProvider = {
+            if (state.selectedDurationMillis <= 0L) 0f
+            else (liveRemainingMs.longValue.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        },
+        size = ringSize,
+        strokeWidth = 8.dp,
+        animating = state.status == RunStatus.RUNNING,
+        modifier = Modifier
+            .clip(RoundedCornerShape(ringSize / 2))
+            .clickable(enabled = state.status != RunStatus.RUNNING, onClick = onRingClick)
+            .testTag("timer_ring_custom"),
+    ) {
+        Text(
+            text = formatMmSs(displaySecond * 1000L),
+            style = MaterialTheme.typography.displayMedium.copy(
+                fontSize = if (displaySecond >= 3600L) 46.sp else 62.sp,
+            ),
+            color = SaatCream,
+        )
+        if (ringSubtitle.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = ringSubtitle,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                color = SaatMuted,
+            )
+        }
     }
 }

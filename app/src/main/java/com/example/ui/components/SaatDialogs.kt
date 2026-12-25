@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -506,8 +509,12 @@ fun SaatTextInputDialog(
     placeholder: String,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
+    showClearButton: Boolean = false,
+    deleteButtonLabel: String? = null,
+    onDelete: (() -> Unit)? = null,
 ) {
     var value by remember { mutableStateOf(initialValue) }
+    val clearDesc = stringResource(R.string.pomodoro_task_clear_desc)
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -523,7 +530,26 @@ fun SaatTextInputDialog(
                     onValueChange = { value = it },
                     placeholder = { Text(placeholder, color = SaatMuted) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = if (showClearButton && value.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = { value = "" },
+                                modifier = Modifier.testTag("task_clear_button"),
+                            ) {
+                                Icon(
+                                    imageVector = SaatIcons.Close,
+                                    contentDescription = clearDesc,
+                                    tint = SaatMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("task_input_field"),
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = SaatGold,
@@ -553,7 +579,31 @@ fun SaatTextInputDialog(
                         onClick = { onConfirm(value) },
                         modifier = Modifier.weight(1f),
                         height = 50.dp,
+                        testTag = "task_save_button",
                     )
+                }
+                if (deleteButtonLabel != null && onDelete != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable(onClick = onDelete)
+                            .testTag("task_delete_button"),
+                        shape = RoundedCornerShape(24.dp),
+                        color = SaatBackground,
+                        border = BorderStroke(1.dp, SaatDanger.copy(alpha = 0.45f)),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = deleteButtonLabel,
+                                color = SaatDanger,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
             }
         }

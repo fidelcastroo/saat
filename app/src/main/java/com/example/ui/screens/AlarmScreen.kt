@@ -20,7 +20,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,13 +35,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.R
 import com.example.data.AlarmItem
 import com.example.data.SoundOption
+import com.example.system.formatAlarmCardSubtitle
 import com.example.system.formatAlarmTime
 import com.example.system.formatNextAlarmBanner
-import com.example.system.formatRepeatDays
 import com.example.system.resolveDefaultAlarmSound
+import kotlinx.coroutines.delay
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import com.example.ui.components.AggressiveModeBanner
 import com.example.ui.components.AlarmEditorSheet
 import com.example.ui.components.SaatCard
@@ -66,6 +75,7 @@ fun AlarmScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val defaultSound = remember { resolveDefaultAlarmSound(context) }
 
     var showEditor by remember { mutableStateOf(false) }
@@ -74,7 +84,25 @@ fun AlarmScreen(
     var showSoundPicker by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<AlarmItem?>(null) }
 
-    val nextBanner = remember(alarms) { formatNextAlarmBanner(context, alarms) }
+    var nowWallMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                nowWallMillis = now
+                val delayMs = (60_000L - (now % 60_000L) + 50L).coerceIn(250L, 60_050L)
+                delay(delayMs)
+            }
+        }
+    }
+
+    val minuteBucket = nowWallMillis / 60_000L
+    val nowZoned = remember(minuteBucket) {
+        ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowWallMillis), ZoneId.systemDefault())
+    }
+    val nextBanner = remember(alarms, minuteBucket) {
+        formatNextAlarmBanner(context, alarms, nowZoned)
+    }
 
     Column(
         modifier = modifier
@@ -143,7 +171,7 @@ fun AlarmScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = formatRepeatDays(context, alarm.daysOfWeek),
+                                    text = formatAlarmCardSubtitle(context, alarm, nowZoned),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = SaatMuted,
                                     maxLines = 1,
